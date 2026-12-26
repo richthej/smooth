@@ -17,6 +17,10 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// The three parts of the bar: one at each end of it and one in the middle of the screen.
+    Zone { Middle, Left, Right }
+);
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -127,6 +131,14 @@ impl Island {
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
+    /// Where it is until somebody moves it.
+    fn zone(self) -> Zone {
+        match self {
+            Island::Apps => Zone::Middle,
+            Island::Pill | Island::Status | Island::Tray | Island::ShowDesktop => Zone::Right,
+            _ => Zone::Left,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -184,7 +196,10 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// The islands that are on, in the order they have within their part of the bar.
     pub order: Vec<Island>,
+    /// Those that were moved to another part than their usual one.
+    pub zones: BTreeMap<Island, Zone>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -201,6 +216,10 @@ pub struct Bar {
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
+    /// Pin apps when they open.
+    pub auto_pin: bool,
+    /// Apps that were taken off the bar by hand, so opening them does not bring them back.
+    pub unpinned: Vec<String>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
@@ -218,6 +237,42 @@ impl Bar {
                 let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
                 self.order.insert(at, Island::Tray);
             }
+        }
+    }
+}
+
+impl Bar {
+    /// From left to right.
+    pub const ZONES: [Zone; 3] = [Zone::Left, Zone::Middle, Zone::Right];
+    pub fn zone(&self, i: Island) -> Zone {
+        self.zones.get(&i).copied().unwrap_or(i.zone())
+    }
+    pub fn in_zone(&self, z: Zone) -> impl Iterator<Item = Island> + '_ {
+        self.order.iter().copied().filter(move |i| self.zone(*i) == z)
+    }
+    /// Move an island to a part of the bar, in front of another one there or to its end.
+    pub fn put(&mut self, i: Island, z: Zone, before: Option<Island>) {
+        self.order.retain(|o| *o != i);
+        let at = before.and_then(|b| self.order.iter().position(|o| *o == b)).unwrap_or(self.order.len());
+        self.order.insert(at, i);
+        if z == i.zone() {
+            self.zones.remove(&i);
+        } else {
+            self.zones.insert(i, z);
+        }
+    }
+    pub fn pin(&mut self, mut pins: Vec<String>, id: String) {
+        self.unpinned.retain(|u| *u != id);
+        if !pins.contains(&id) {
+            pins.push(id);
+        }
+        self.pins = Some(pins);
+    }
+    pub fn unpin(&mut self, mut pins: Vec<String>, id: String) {
+        pins.retain(|p| *p != id);
+        self.pins = Some(pins);
+        if !self.unpinned.contains(&id) {
+            self.unpinned.push(id);
         }
     }
 }
@@ -340,10 +395,11 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Ai, Apps, Pill, Status],
+            zones: BTreeMap::new(),
             all_screens: true,
             apps_on: AppsOn::Everywhere,
-            floating_panels: false,
+            floating_panels: true,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
@@ -352,6 +408,8 @@ impl Default for Bar {
             labels: true,
             disk: DiskShows::Free,
             pins: None,
+            auto_pin: true,
+            unpinned: vec![],
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
@@ -437,6 +495,16 @@ impl Config {
             ai: section(&t, "ai"),
         };
         c.repair();
+        if t.get("bar").and_then(|b| b.as_table()).is_some_and(|b| b.contains_key("order") && !b.contains_key("zones")) {
+            // Arranged when the bar was a single row, where everything made way for a panel. Now the apps stay in the middle,
+            // and the clock goes to the end, where Windows has it.
+            c.bar.floating_panels = true;
+            c.bar.order.sort_by_key(|i| match i {
+                Island::ShowDesktop => 2,
+                Island::Status => 1,
+                _ => 0,
+            });
+        }
         c
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
@@ -450,9 +518,9 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
-        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
+        for must in [Island::Apps, Island::Pill, Island::Status] {
             if !self.bar.order.contains(&must) {
-                self.bar.order.insert(at.min(self.bar.order.len()), must);
+                self.bar.order.push(must);
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
@@ -496,16 +564,47 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
-        assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
-        c.bar.floating_panels = true;
+        assert!(Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        c.bar.floating_panels = false;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
     #[test]
+    fn islands_move_between_the_parts_of_the_bar() {
+        use Island::*;
+        // From before there were parts: everything finds its own, with the clock at the end.
+        let mut c = Config::parse("[bar]\norder = [\"memory\", \"show-desktop\", \"status\", \"pill\", \"apps\", \"disk\"]");
+        let parts = |c: &Config| Bar::ZONES.map(|z| c.bar.in_zone(z).collect::<Vec<_>>());
+        assert_eq!(parts(&c), [vec![Memory, Disk], vec![Apps], vec![Pill, Status, ShowDesktop]]);
+        c.bar.floating_panels = false;
+        c.bar.put(Pill, Zone::Left, Some(Disk));
+        c.bar.put(Memory, Zone::Middle, None);
+        c.bar.put(Status, Zone::Right, None);
+        assert_eq!(parts(&c), [vec![Pill, Disk], vec![Apps, Memory], vec![ShowDesktop, Status]]);
+        let read = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(read, c, "a new arrangement is left alone");
+        // Back home there is nothing to remember.
+        c.bar.put(Pill, Zone::Right, Some(ShowDesktop));
+        c.bar.put(Memory, Zone::Left, Some(Disk));
+        assert!(c.bar.zones.is_empty());
+        assert_eq!(parts(&c), [vec![Memory, Disk], vec![Apps], vec![Pill, ShowDesktop, Status]]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn unpinning_is_remembered_until_the_next_pin() {
+        let mut b = Bar::default();
+        b.pin(vec!["a".into()], "b".into());
+        b.unpin(b.pins.clone().unwrap(), "a".into());
+        assert_eq!((b.pins.clone().unwrap(), b.unpinned.clone()), (vec!["b".to_string()], vec!["a".to_string()]));
+        b.pin(b.pins.clone().unwrap(), "a".into());
+        assert_eq!((b.pins.unwrap().len(), b.unpinned.len()), (2, 0));
+    }
+
+    #[test]
     fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
-        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
+        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]\nzones = {}");
         assert!(c.bar.tray_pins.is_empty() && !c.bar.order.contains(&Island::Tray));
         c.bar.toggle_tray_pin("app:chat:1");
         c.bar.toggle_tray_pin("guid:2222");

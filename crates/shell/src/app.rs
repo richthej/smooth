@@ -231,6 +231,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// The taskbar's pins have been read, even if there are none.
+    pins_read: bool,
     quit: bool,
 }
 
@@ -327,6 +329,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            pins_read: false,
             quit: false,
         };
         a.tidy();
@@ -1068,6 +1071,7 @@ impl App {
             }
             Msg::Pins(v) => {
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
+                self.pins_read = true;
                 st.shortcuts = v;
                 self.mend_pins();
                 self.windows();
@@ -1428,6 +1432,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.pin_opened();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1437,6 +1442,20 @@ impl App {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
             }
+        }
+    }
+
+    /// Keep apps on the bar once they were open.
+    fn pin_opened(&mut self) {
+        let (st, bar) = (&self.st, &self.st.cfg.bar);
+        // Before the taskbar's pins are known, a list of our own would leave them out.
+        if !bar.auto_pin || bar.pins.is_none() && !self.pins_read {
+            return;
+        }
+        let new: Vec<String> = smooth_core::tasks::to_pin(&st.tasks, &bar.unpinned, |id| st.app(id).is_some()).map(str::to_string).collect();
+        if !new.is_empty() {
+            let pins = [st.pins(), &new].concat();
+            self.set(|c| c.bar.pins = Some(pins));
         }
     }
 
@@ -1626,13 +1645,12 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Start | What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if !crate::overlay::floats(&self.st, &what) {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.

@@ -32,6 +32,11 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
+/// Open apps that are to stay on the bar. Not those somebody took off it, and none that could not be started again.
+pub fn to_pin<'a>(tasks: &'a [Task], unpinned: &'a [String], known: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = &'a str> {
+    tasks.iter().filter(move |t| !t.pinned && !t.windows.is_empty() && !unpinned.contains(&t.id) && known(&t.id)).map(|t| t.id.as_str())
+}
+
 /// Apps that had no window and have one now.
 pub fn opened<'a>(before: &'a [Task], now: &'a [Task]) -> impl Iterator<Item = &'a Task> {
     now.iter().filter(|t| !t.windows.is_empty() && !before.iter().any(|b| b.id == t.id && !b.windows.is_empty()))
@@ -170,6 +175,12 @@ mod tests {
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn opened_apps_stay_unless_they_were_taken_off() {
+        let task = |id: &str, open: bool, pinned| Task { id: id.into(), windows: if open { vec![1] } else { vec![] }, pinned };
+        let all = [task("pinned", true, true), task("closed", false, false), task("off", true, false), task(r"C:\setup.exe", true, false), task("new", true, false)];
+        assert_eq!(to_pin(&all, &["off".to_string()], |id| !id.contains(':')).collect::<Vec<_>>(), ["new"]);
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

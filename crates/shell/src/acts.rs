@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -56,7 +56,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -68,16 +68,12 @@ impl App {
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
-                let mut v = self.st.pins().to_vec();
-                if !v.contains(&id) {
-                    v.push(id);
-                }
-                self.set(|c| c.bar.pins = Some(v));
+                let v = self.st.pins().to_vec();
+                self.set(|c| c.bar.pin(v, id));
             }
             Act::Unpin(id) => {
-                let mut v = self.st.pins().to_vec();
-                v.retain(|p| *p != id);
-                self.set(|c| c.bar.pins = Some(v));
+                let v = self.st.pins().to_vec();
+                self.set(|c| c.bar.unpin(v, id));
             }
             Act::StartPin(id, on) => {
                 let mut v = crate::views::start::pinned(&self.st);

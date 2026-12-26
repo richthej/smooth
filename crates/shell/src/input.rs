@@ -1,7 +1,8 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
 use crate::app::{App, Tick};
-use crate::overlay::{Cargo, Panel, Side, Slot};
+use crate::layout::{GAP, MARGIN};
+use crate::overlay::{in_the_middle, Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
@@ -11,7 +12,7 @@ use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_index, move_item};
+use smooth_core::layout::{drop_index, drop_zone, move_item, Item};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -138,7 +139,8 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    // The settings say that islands can be dragged, so they do not stand in the way of it.
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.panel().is_none_or(in_the_middle) => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -592,15 +594,12 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
-        order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-        order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
-        }
+        // Where it would go if it was not there yet. That does not change while it is being carried.
+        let (s, bar) = (&self.screens[n], &self.st.cfg.bar);
+        let others = Bar::ZONES.map(|z| bar.in_zone(z).filter(|o| *o != i).filter_map(|o| Some(Item { kind: o, w: s.island(o)?.w })).collect::<Vec<_>>());
+        let (zone, at) = drop_zone([&others[0], &others[1], &others[2]], x, s.ctx.w, GAP, MARGIN);
+        let next = others[zone].get(at).map(|o| o.kind);
+        self.set(|c| c.bar.put(i, Bar::ZONES[zone], next));
     }
 
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {

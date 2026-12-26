@@ -26,6 +26,12 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Better
 
+- The bar uses the whole width of the screen and has three parts: widgets on the left, your apps in the middle, the pill and the clock on the
+  right. Drag any island, the pill too, to another part. This also works while the settings are open.
+- Apps get up to half of the screen before widgets take the room.
+- Apps you open stay on the bar until you unpin them. Turn this off with "Keep opened apps on the bar" under Settings → Bar → Apps.
+- Start and quick settings open above their button and leave the bar where it is: a second click closes them, and the clock stays in sight. The
+  other panels do the same unless you turn off "Floating panels" under Settings → Bar.
 - The settings stay open next to other windows, so you can look something up while you change them.
 - Login codes from notifications are never written to the disk. Those that older versions kept there are removed.
 - Notifications are read only while something shows them, and only when there are new ones.
