@@ -25,7 +25,8 @@ those who use Smooth: what they will notice, in plain words.
   uninstaller of the app. When it finds none, it says so.
 - With several screens there is a new button on the bar. On any screen but the main one, a click swaps its windows with those of the main screen,
   and another click swaps them back. Its arrows point the way they go: sideways, or up and down. Win+Alt+S does the same for the screen you are on.
-  A game stays where it is, and the windows that arrive on its screen come out in front of it.
+  A game stays where it is, and the windows that arrive on its screen come out in front of it. A video in full screen takes its window along:
+  when you leave full screen, the browser is on the screen where the video was.
 - On the main screen that button opens a map of your screens: click two of them to swap them, or drag a single window over. The last move can be undone.
 - Save where your windows are as a layout, and bring it back with a click or with Win+Alt+1 to 9. If you like, it also opens the apps that are closed.
   Games are never moved or started.

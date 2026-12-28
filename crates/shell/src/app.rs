@@ -59,6 +59,8 @@ pub enum Tick {
     Reveal,
     /// Is the window on the pointer still wanted there?
     Haul,
+    /// Has a window that filled the screen it was moved to gone back?
+    Guests,
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
@@ -174,6 +176,10 @@ pub struct App {
     pub trail: Vec<(smooth_platform::screens::Seen, smooth_platform::screens::Seen)>,
     /// Windows a layout still waits for.
     pub expecting: Option<crate::arrange::Waiting>,
+    /// Windows that fill a screen they were moved to.
+    pub guests: Vec<crate::arrange::Guest>,
+    /// Where each window was when it last did not fill a screen.
+    pub rests: HashMap<isize, smooth_platform::screens::Seen>,
     /// The players that have a window, as last told to the thread that listens to them.
     open_players: Vec<String>,
     walls: HashMap<isize, Rc<Bitmap>>,
@@ -313,6 +319,8 @@ impl App {
             moving: None,
             trail: vec![],
             expecting: None,
+            guests: vec![],
+            rests: HashMap::new(),
             open_players: vec![],
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -637,8 +645,10 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::Guests => self.guests(),
             Tick::Look => {
                 self.look_around();
+                self.guests();
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover_again(),
@@ -952,6 +962,7 @@ impl App {
         match m {
             Msg::Key(k) => self.key(k),
             Msg::Arranged(d) => self.arranged(d),
+            Msg::Followed(m) => self.followed(m),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1024,6 +1035,8 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            // It may take several steps: a new size, another place, and then all of the screen.
+            Msg::Windows(wins::Change::Shifted) => self.later(Tick::Guests, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1548,6 +1561,7 @@ impl App {
             self.players_open();
         }
         self.activated();
+        self.note_rests();
         self.meet();
         if self.panel() == Some(&crate::arrange::PANEL) {
             self.look_at_windows();

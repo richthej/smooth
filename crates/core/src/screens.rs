@@ -74,6 +74,36 @@ pub fn stacked(a: Rect, b: Rect) -> bool {
     down > across
 }
 
+/// A window that filled its screen when it was moved to another one. A browser with a video in it remembers by itself where it was before,
+/// and goes there once the video is over: to the screen it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guest {
+    pub win: isize,
+    pub from: isize,
+    pub on: isize,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    Stays,
+    /// It went back to where it came from, and has to be sent after what it showed.
+    Follows,
+    /// There is nothing left to look after.
+    Leaves,
+}
+impl Guest {
+    /// `full`: it still fills the screen it is on.
+    pub fn turn(&mut self, screen: isize, full: bool) -> Turn {
+        match (screen == self.from, full) {
+            (true, false) => Turn::Follows,
+            (false, true) => {
+                self.on = screen;
+                Turn::Stays
+            }
+            _ => Turn::Leaves,
+        }
+    }
+}
+
 /// How to know a screen again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -180,6 +210,16 @@ mod tests {
         assert_eq!([both(main, left), both(main, right), both(left, right), both(left, top)], [(false, false); 4]);
         // Not quite in line, and with some space between them.
         assert!(stacked(main, rect(3700.0, 2300.0, 1920.0, 1080.0)) && !stacked(main, rect(4000.0, 2100.0, 1920.0, 1080.0)));
+    }
+    #[test]
+    fn a_window_follows_the_video_it_showed() {
+        let guest = Guest { win: 1, from: 10, on: 20 };
+        let mut g = guest;
+        assert_eq!((g.turn(20, true), g.turn(10, false), g.on), (Turn::Stays, Turn::Follows, 20));
+        // Somebody took it along to a third screen in the meantime.
+        assert_eq!((g.turn(30, true), g.turn(10, false), g.on), (Turn::Stays, Turn::Follows, 30));
+        // It was brought back, or does not remember where it was.
+        assert_eq!([guest.clone().turn(10, true), guest.clone().turn(20, false)], [Turn::Leaves; 2]);
     }
     const BIG: Area = Area { work: Rect { x: 0.0, y: 0.0, w: 3840.0, h: 2100.0 }, scale: 1.5 };
     const SMALL: Area = Area { work: Rect { x: 3840.0, y: 130.0, w: 1920.0, h: 1040.0 }, scale: 1.0 };

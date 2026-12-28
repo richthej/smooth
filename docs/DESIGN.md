@@ -220,6 +220,14 @@ While another program has the keyboard, Windows ignores `SetWindowPos` with `HWN
 on the screen of a game stayed behind it. `screens::stack` goes by way of `HWND_TOPMOST` and `HWND_NOTOPMOST` instead, which works for all. Each program
 does that in its own time, so the next window waits for the one before. What was behind a game before a swap goes back behind it on the way back.
 
+A browser that shows a video in full screen remembers by itself where its window was, and nobody can tell it otherwise. After a swap it would leave full
+screen on the screen it came from. So a window that fills the screen it was moved to is a *guest*: `arrange.rs` listens for its moves, and once it no longer
+fills a screen and is back where it came from, it is sent after its video, without coming to the front. Some browsers get their size wrong on that jump
+between scales, so the size is the one from before, which is noted whenever the windows are looked at. One that was maximised still is while the video plays.
+
+Windows itself gets the size of old programs wrong, those it draws larger on its own, as soon as they reach onto a screen with another scale, even with
+the invisible edge. `screens::whole` keeps them on one screen.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and

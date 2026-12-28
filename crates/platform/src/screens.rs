@@ -9,6 +9,7 @@ use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +118,16 @@ impl Seen {
     pub fn part(&self, on: &Screen) -> [f32; 4] {
         share(self.body(), on.work)
     }
+    /// As it was before it filled the screen, if it has gone back there. On its way from a screen with another scale
+    /// some programs get the size wrong, and one that is maximised may still have its place for afterwards on that screen.
+    pub fn put_right(self, was: Option<Seen>) -> Seen {
+        let near = |w: &Seen| (w.frame.x - self.frame.x).abs() <= 3.0 && (w.frame.y - self.frame.y).abs() <= 3.0;
+        let there = |w: &Seen| (w.screen, w.shape) == (self.screen, self.shape) && (self.shape == Shape::Maximized || near(w));
+        match was.filter(there) {
+            Some(w) => Seen { frame: w.frame, edges: w.edges, ..self },
+            None => self,
+        }
+    }
     /// Whether it is still where it was left.
     fn stayed(&self, now: &Seen) -> bool {
         let d = [self.frame.x - now.frame.x, self.frame.y - now.frame.y, self.frame.w - now.frame.w, self.frame.h - now.frame.h];
@@ -128,6 +139,13 @@ impl Seen {
             return Goal { win: self.win, frame: b.place, body: None, work: b.place, shape: self.shape, minimized: self.minimized, stretch: true, inner: false, under: None };
         }
         self.goal(carry(self.body(), a.area(), b.area(), self.stretch), b.scale / a.scale, b)
+    }
+    /// Exactly there again.
+    fn home(&self, on: &Screen, minimized: bool) -> Goal {
+        // What fills a screen has no frame to pull at, but has to fill the other one too.
+        let full = self.shape == Shape::Full;
+        let work = if full { on.place } else { on.work };
+        Goal { win: self.win, frame: self.frame, body: None, work, shape: self.shape, minimized, stretch: self.stretch || full, inner: false, under: self.under }
     }
     /// `r`: what is going to be seen of it.
     fn goal(&self, r: Rect, k: f32, on: &Screen) -> Goal {
@@ -148,7 +166,7 @@ pub struct Goal {
     minimized: bool,
     /// One of a fixed size is only moved. It knows best how large it is on a screen with another scale.
     stretch: bool,
-    /// It belongs to another window, and stays in front of that by itself.
+    /// What it is in front of is right already, such as for one that belongs to another window.
     inner: bool,
     /// Goes right behind that one, if it is still there. All others come to the front.
     under: Option<isize>,
@@ -222,6 +240,19 @@ pub fn swap(a: &Screen, b: &Screen, wins: &[isize], trail: &[(Seen, Seen)]) -> M
 }
 /// Each window from a screen to another one, front to back.
 pub fn send(list: &[(Seen, &Screen, &Screen)], trail: &[(Seen, Seen)]) -> Moved {
+    arrange(&across(list, trail))
+}
+/// The same for windows that went back to a screen by themselves. They are not brought to the front: somebody may be busy with another one.
+pub fn follow(list: &[(Seen, &Screen, &Screen)]) -> Moved {
+    // A place on another screen would be no use to anyone who wants to bring it back.
+    let list: Vec<_> = list.iter().map(|(s, a, b)| (Seen { frame: inside(s.frame, if on(s.frame, a) { s.frame } else { a.work }), ..*s }, *a, *b)).collect();
+    let refused = put(&across(&list, &[]).into_iter().map(|g| Goal { inner: true, ..g }).collect::<Vec<_>>());
+    moved(list.iter().map(|l| l.0), refused)
+}
+fn on(r: Rect, s: &Screen) -> bool {
+    s.place.contains(r.cx(), r.cy())
+}
+fn across(list: &[(Seen, &Screen, &Screen)], trail: &[(Seen, Seen)]) -> Vec<Goal> {
     let mut goals = vec![];
     for (s, a, b) in list {
         // On its way back it gets exactly the place it had.
@@ -233,18 +264,21 @@ pub fn send(list: &[(Seen, &Screen, &Screen)], trail: &[(Seen, Seen)]) -> Moved 
             }));
         }
         goals.push(match was {
-            Some(w) => Goal { win: s.win, frame: w.frame, body: None, work: b.work, shape: w.shape, minimized: s.minimized, stretch: s.stretch, inner: false, under: w.under },
+            Some(w) => w.home(b, s.minimized),
             None => s.over(a, b),
         });
     }
-    arrange(&goals)
+    goals
 }
 /// Move windows, and remember where they were. Those given first end up in front.
 pub fn arrange(goals: &[Goal]) -> Moved {
     let mut before: Vec<Seen> = goals.iter().filter(|g| !g.inner).filter_map(|g| see(g.win)).collect();
     note_under(&mut before);
     let refused = put(goals);
-    let trail = before.into_iter().filter(|s| !refused.contains(&s.win)).filter_map(|s| Some((s, see(s.win)?))).collect();
+    moved(before.into_iter(), refused)
+}
+fn moved(before: impl Iterator<Item = Seen>, refused: Vec<isize>) -> Moved {
+    let trail = before.filter(|s| !refused.contains(&s.win)).filter_map(|s| Some((s, see(s.win)?))).collect();
     Moved { trail, refused }
 }
 /// Undo that, for those nobody has moved since.
@@ -252,8 +286,7 @@ pub fn back(trail: &[(Seen, Seen)], screens: &[Screen]) -> Moved {
     let one = |(was, left): &(Seen, Seen)| {
         let on = screens.iter().find(|s| s.id == was.screen)?;
         see(was.win).filter(|now| left.stayed(now))?;
-        let work = if was.shape == Shape::Full { on.place } else { on.work };
-        Some(Goal { win: was.win, frame: was.frame, body: None, work, shape: was.shape, minimized: was.minimized, stretch: was.stretch, inner: false, under: was.under })
+        Some(was.home(on, was.minimized))
     };
     arrange(&trail.iter().filter_map(one).collect::<Vec<_>>())
 }
@@ -271,7 +304,26 @@ pub fn at(win: isize, part: [f32; 4], shape: Shape, minimized: bool, screens: &[
     Some(s.goal(r, k, to))
 }
 
+/// Windows draws old programs larger by itself. When such a window reaches onto a screen with another scale, if only by the invisible edge,
+/// it gets the size wrong and makes it many times too large.
+fn kept(w: HWND, r: Rect) -> Rect {
+    let aware = unsafe { GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(w)) } == DPI_AWARENESS_PER_MONITOR_AWARE;
+    if aware {
+        return r;
+    }
+    whole(r, &monitors().iter().map(|m| (rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), m.scale)).collect::<Vec<_>>())
+}
+/// Only what is on the screen where most of it is, if the rest is on one with another scale.
+fn whole(r: Rect, screens: &[(Rect, f32)]) -> Rect {
+    let on = |s: Rect| rect(r.x.max(s.x), r.y.max(s.y), r.right().min(s.right()) - r.x.max(s.x), r.bottom().min(s.bottom()) - r.y.max(s.y));
+    let parts = || screens.iter().map(|(s, k)| (on(*s), *k)).filter(|p| p.0.w > 0.0 && p.0.h > 0.0);
+    match parts().max_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h))) {
+        Some((most, scale)) if parts().any(|p| p.1 != scale) => most,
+        _ => r,
+    }
+}
 fn place(w: HWND, r: Rect, size: bool) -> Result<()> {
+    let r = if size { kept(w, r) } else { r };
     let how = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | if size { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOSIZE };
     unsafe { SetWindowPos(w, None, r.x as i32, r.y as i32, r.w as i32, r.h as i32, how) }
 }
@@ -285,8 +337,12 @@ pub fn put(goals: &[Goal]) -> Vec<isize> {
             let w = hwnd(g.win);
             let (iconic, zoomed) = (IsIconic(w).as_bool(), IsZoomed(w).as_bool());
             let (x, y) = offset(MonitorFromRect(&to(g.frame), MONITOR_DEFAULTTONEAREST));
-            let mut p =
-                WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, flags: WPF_ASYNCWINDOWPLACEMENT, rcNormalPosition: to(g.frame.offset(-x as f32, -y as f32)), ..Default::default() };
+            let mut p = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                flags: WPF_ASYNCWINDOWPLACEMENT,
+                rcNormalPosition: to(kept(w, g.frame).offset(-x as f32, -y as f32)),
+                ..Default::default()
+            };
             if iconic && g.minimized {
                 if g.shape == Shape::Maximized {
                     p.flags |= WPF_RESTORETOMAXIMIZED;
@@ -442,8 +498,39 @@ pub fn of(h: isize) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_fills_a_screen_fills_the_one_it_goes_back_to() {
+        let on = Screen { id: 10, name: String::new(), mark: Mark::default(), place: rect(0.0, 0.0, 3840.0, 2160.0), work: rect(0.0, 0.0, 3840.0, 2044.0), scale: 2.0, primary: true };
+        let was = Seen { win: 1, screen: 10, frame: on.place, edges: [0.0; 4], shape: Shape::Full, minimized: false, stretch: false, under: None };
+        let g = was.home(&on, false);
+        assert!(g.stretch && g.frame == on.place && g.work == on.place);
+        assert!(!Seen { shape: Shape::Normal, ..was }.home(&on, false).stretch);
+    }
+    #[test]
+    fn an_old_program_stays_on_one_screen() {
+        let screens = [(rect(0.0, 0.0, 3840.0, 2160.0), 2.0), (rect(3840.0, 130.0, 1920.0, 1080.0), 1.25), (rect(-3840.0, 0.0, 3840.0, 2160.0), 2.0)];
+        // Its invisible edge reaches over to the right screen.
+        assert_eq!(whole(rect(1572.0, 371.0, 2282.0, 1364.0), &screens), rect(1572.0, 371.0, 2268.0, 1364.0));
+        // To the left things are just as large, and beyond the right screen there is nothing.
+        for r in [rect(-14.0, 371.0, 2282.0, 1364.0), rect(4938.0, 313.0, 1145.0, 674.0)] {
+            assert_eq!(whole(r, &screens), r);
+        }
+    }
     fn layers(all: &[(isize, isize, bool)]) -> Vec<Layer> {
         all.iter().map(|l| Layer { win: l.0, root: l.1, topmost: l.2 }).collect()
+    }
+    #[test]
+    fn a_window_gets_its_size_back_after_a_video() {
+        let was = Seen { win: 1, screen: 10, frame: rect(666.0, 444.0, 1998.0, 1332.0), edges: [11.0, 0.0, 11.0, 11.0], shape: Shape::Normal, minimized: false, stretch: true, under: None };
+        let grown = Seen { frame: rect(666.0, 444.0, 3197.0, 2131.0), edges: [18.0, 0.0, 18.0, 18.0], under: Some(5), ..was };
+        assert_eq!(grown.put_right(Some(was)), Seen { under: Some(5), ..was });
+        assert_eq!(grown.put_right(None), grown);
+        // It went somewhere else, so what is known of it is too old.
+        let large = |s: Seen| Seen { shape: Shape::Maximized, ..s };
+        assert_eq!(large(Seen { frame: was.frame.offset(4000.0, 0.0), ..was }).put_right(Some(large(was))), large(was));
+        for other in [Seen { screen: 20, ..was }, Seen { shape: Shape::Maximized, ..was }, Seen { frame: was.frame.offset(-600.0, 0.0), ..was }] {
+            assert_eq!(grown.put_right(Some(other)), grown);
+        }
     }
     #[test]
     fn a_window_is_in_front_only_when_nothing_else_is() {

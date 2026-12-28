@@ -84,6 +84,8 @@ pub enum Msg {
     Picked(Option<(Color, i32, i32, bool)>),
     /// Windows have been moved between screens.
     Arranged(crate::arrange::Done),
+    /// Windows have been sent after the video they showed.
+    Followed(smooth_platform::screens::Moved),
 }
 
 /// A way back to the interface's thread, which it wakes up.

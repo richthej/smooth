@@ -6,7 +6,7 @@ use crate::views::topic;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
-use smooth_core::screens::{self, Layout, Shape, Spot};
+use smooth_core::screens::{self, Layout, Shape, Spot, Turn};
 use smooth_core::store;
 use smooth_platform::screens::{self as os, Moved, Screen, Seen};
 use smooth_platform::{keys, util, wins};
@@ -48,6 +48,13 @@ pub struct Done {
     pub heir: Option<(isize, isize)>,
 }
 
+/// A window that fills the screen it was moved to.
+pub struct Guest {
+    stay: screens::Guest,
+    /// Where it was before it filled a screen.
+    was: Option<Seen>,
+}
+
 /// Apps that were started for a layout, whose windows are still to come.
 pub struct Waiting {
     until: Instant,
@@ -87,9 +94,12 @@ impl App {
         }
     }
 
+    fn moving_now(&self) -> bool {
+        self.moving.is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+    }
     /// Moving windows takes a moment, during which the bar has better things to do.
     pub fn rearrange(&mut self, plan: Plan) {
-        if self.moving.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+        if self.moving_now() {
             return;
         }
         self.moving = Some(Instant::now());
@@ -102,11 +112,7 @@ impl App {
             let mut done = carry_out(&plan, &desk, &wins, &games, &trail);
             // A game with other windows in front of it now is no longer what somebody wants to type into.
             done.heir = done.moved.over(before).map(|w| (before, w));
-            let front = done.moved.over(front).unwrap_or(front);
-            // Maximising a window can bring it to the front.
-            if front != 0 && wins::foreground() != front && wins::exists(front) {
-                util::foreground(util::hwnd(front));
-            }
+            keep_in_front(done.moved.over(front).unwrap_or(front));
             link.send(Msg::Arranged(done));
         });
     }
@@ -114,6 +120,7 @@ impl App {
         self.moving = None;
         if !d.moved.trail.is_empty() {
             self.trail = d.moved.trail;
+            self.welcome();
         }
         self.st.can_undo = !self.trail.is_empty();
         if let Some((_, w)) = d.heir.filter(|h| h.0 == self.before) {
@@ -123,6 +130,81 @@ impl App {
             self.say(tr("Not every window could be moved"), tr("Windows does not let others move programs that run as administrator."));
         } else if d.game {
             self.say(tr("The game stays where it is"), "");
+        }
+        self.after(Tick::Windows, 60);
+        self.dirty |= topic::DESK;
+    }
+
+    /// Remember where windows are, for those that fill a screen later on.
+    pub fn note_rests(&mut self) {
+        let wins = &self.st.wins;
+        self.rests.retain(|h, _| wins.iter().any(|w| w.hwnd == *h));
+        for s in wins.iter().filter(|w| !w.minimized && wins::fullscreen(w.hwnd).is_none()).filter_map(|w| os::see(w.hwnd)).filter(|s| s.shape != Shape::Full) {
+            self.rests.insert(s.win, s);
+        }
+    }
+    /// Look after the windows that have just been moved and fill a screen: the programs do not know that they are to stay there.
+    fn welcome(&mut self) {
+        for (was, now) in &self.trail {
+            let known = self.guests.iter().position(|g| g.stay.win == was.win).map(|i| self.guests.swap_remove(i));
+            // One that was maximised still is while it shows a video, so its shape alone does not tell.
+            let full = was.shape == now.shape && was.shape != Shape::Normal && wins::fullscreen(was.win) == Some(now.screen);
+            if !full {
+                continue;
+            }
+            let from = known.as_ref().map_or(was.screen, |g| g.stay.from);
+            if from != now.screen {
+                let rest = known.and_then(|g| g.was).or_else(|| self.rests.get(&was.win).copied());
+                self.guests.push(Guest { stay: screens::Guest { win: was.win, from, on: now.screen }, was: rest });
+            }
+        }
+        self.listen();
+    }
+    fn listen(&self) {
+        wins::listen_to(self.guests.iter().map(|g| g.stay.win).collect());
+    }
+    /// One of them moved. When it no longer fills the screen it went back to where it came from, and has to be sent after what it showed.
+    pub fn guests(&mut self) {
+        if self.guests.is_empty() {
+            return;
+        }
+        if self.moving_now() {
+            return self.after(Tick::Guests, 200);
+        }
+        let mut go = vec![];
+        self.guests.retain_mut(|g| {
+            let Some(s) = os::see(g.stay.win) else { return false };
+            if s.minimized || wins::hidden(s.win) {
+                return true;
+            }
+            let turn = g.stay.turn(s.screen, wins::fullscreen(s.win).is_some());
+            if turn == Turn::Follows {
+                go.push((s.put_right(g.was), g.stay.on));
+            }
+            turn == Turn::Stays
+        });
+        self.listen();
+        if go.is_empty() {
+            return;
+        }
+        self.moving = Some(Instant::now());
+        let link = self.link.clone();
+        util::thread("screens", move || {
+            let front = wins::foreground();
+            let desk = os::screens();
+            let screen = |id: isize| desk.iter().find(|d| d.id == id);
+            let moved = os::follow(&go.iter().filter_map(|(s, on)| Some((*s, screen(s.screen)?, screen(*on)?))).collect::<Vec<_>>());
+            keep_in_front(front);
+            link.send(Msg::Followed(moved));
+        });
+    }
+    pub fn followed(&mut self, m: Moved) {
+        self.moving = None;
+        for (was, now) in m.trail {
+            // Swapping back is to bring it to the place it had, not to fill the screen again.
+            if let Some(t) = self.trail.iter_mut().find(|t| t.0.win == was.win && (t.0.screen, t.1.screen) == (was.screen, now.screen)) {
+                *t = (Seen { under: t.0.under, ..was }, now);
+            }
         }
         self.after(Tick::Windows, 60);
         self.dirty |= topic::DESK;
@@ -296,6 +378,12 @@ impl App {
     }
 }
 
+/// Maximising a window can bring it to the front.
+fn keep_in_front(h: isize) {
+    if h != 0 && wins::foreground() != h && wins::exists(h) {
+        util::foreground(util::hwnd(h));
+    }
+}
 fn goals(places: &[(isize, Spot, isize)], desk: &[Screen]) -> Vec<os::Goal> {
     let one = |(win, p, on): &(isize, Spot, isize)| os::at(*win, p.part, p.shape, p.minimized, desk, desk.iter().find(|d| d.id == *on)?);
     places.iter().filter_map(one).collect()

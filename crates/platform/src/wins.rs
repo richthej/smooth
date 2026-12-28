@@ -6,7 +6,8 @@ use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -549,6 +550,8 @@ pub enum Change {
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
     Moved,
+    /// One of those `listen_to` was called for did.
+    Shifted,
     /// A taskbar window of Explorer was shown.
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
@@ -557,12 +560,25 @@ pub enum Change {
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+/// Windows whose places are reported wherever they are, and the thread that does it.
+static HEARD: Mutex<Vec<isize>> = Mutex::new(vec![]);
+static WATCHER: AtomicU32 = AtomicU32::new(0);
+const LISTEN: u32 = WM_APP + 1;
+/// Report `Change::Shifted` for these windows, and for no others.
+pub fn listen_to(list: Vec<isize>) {
+    let mut heard = HEARD.lock().unwrap();
+    if *heard != list {
+        *heard = list;
+        let _ = unsafe { PostThreadMessageW(WATCHER.load(Relaxed), LISTEN, WPARAM(0), LPARAM(0)) };
+    }
+}
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
 
 thread_local! {
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+    static LISTENING: RefCell<Vec<HWINEVENTHOOK>> = const { RefCell::new(vec![]) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -581,6 +597,12 @@ pub fn watch(post: Post<Change>) {
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,
             EVENT_OBJECT_LOCATIONCHANGE => {
+                if HEARD.lock().unwrap().contains(&id(h)) {
+                    tell(Change::Shifted);
+                }
+                if !FOLLOW.load(Relaxed) {
+                    return;
+                }
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
                     return;
@@ -614,6 +636,10 @@ pub fn watch(post: Post<Change>) {
         });
     }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
+    fn places(thread: u32) -> HWINEVENTHOOK {
+        let e = EVENT_OBJECT_LOCATIONCHANGE;
+        unsafe { SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) }
+    }
     fn follow(h: HWND) {
         unsafe {
             if let Some(old) = FOLLOWED.take() {
@@ -622,14 +648,22 @@ pub fn watch(post: Post<Change>) {
             if FOLLOW.load(Relaxed) {
                 let thread = GetWindowThreadProcessId(h, None);
                 if thread != 0 {
-                    let e = EVENT_OBJECT_LOCATIONCHANGE;
-                    FOLLOWED.set(Some(SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)));
+                    FOLLOWED.set(Some(places(thread)));
                 }
             }
         }
     }
+    fn listen() {
+        let mut threads: Vec<u32> = HEARD.lock().unwrap().iter().map(|h| unsafe { GetWindowThreadProcessId(hwnd(*h), None) }).filter(|t| *t != 0).collect();
+        threads.sort_unstable();
+        threads.dedup();
+        for old in LISTENING.replace(threads.into_iter().map(places).collect()) {
+            let _ = unsafe { UnhookWinEvent(old) };
+        }
+    }
     crate::util::thread("windows", move || unsafe {
         POST.set(Some(post));
+        WATCHER.store(GetCurrentThreadId(), Relaxed);
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
@@ -642,6 +676,9 @@ pub fn watch(post: Post<Change>) {
         follow(GetForegroundWindow());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.hwnd.is_invalid() && m.message == LISTEN {
+                listen();
+            }
             DispatchMessageW(&m);
         }
     });
