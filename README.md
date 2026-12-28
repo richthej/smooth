@@ -1,17 +1,37 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center">A fork of <a href="https://github.com/fursonek/smooth">fursonek/smooth</a> · <a href="#what-this-fork-adds">What this fork adds</a> · <a href="#getting-it">Getting it</a> · <a href="CHANGELOG.md">What is new</a></p>
 
-![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
+![Start with its folders, the map of the screens and the bar in three parts](docs/images/screens.jpg)
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
+Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is a native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
+Next to it, this fork has a file explorer, wallpapers and widgets for the desktop, in the same look.
 
 > **State: 0.6, early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
-<p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
+## What this fork adds
+
+It starts from version 0.6.0 of [the original](https://github.com/fursonek/smooth) by fursonek, who wrote Smooth and has a
+[Discord](https://discord.gg/ypYdthMUR6) for it. New here:
+
+| | |
+|---|---|
+| **The bar in three parts** | Widgets on the left, your apps always in the exact middle, the pill and the clock on the right. Drag any island to another part. Open apps that are not pinned sit behind a thin line |
+| **Panels above their button** | Start and quick settings no longer cover the bar, so a second click closes them |
+| **Swapping screens** | One click, or <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd>, swaps the windows of two screens, and another swaps them back. Games stay where they are |
+| **Layouts** | Save where your windows are and return to it with a click or <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> |
+| **Folders in Start** | Start is a third wider and sorts your apps by what they are for: on your computer, or with Claude Haiku and your own API key |
+| **All apps** | Everything installed, by name, size, last use or date, and a right click that uninstalls without the settings of Windows |
+| **Weather and music** | Weather is an island of its own. A song on the bar has pause and skip, and leaves when its app is closed |
+| **Choosing a font** | A list where each font is written in itself, and a click shows it everywhere at once |
+| **[Smooth Files](#smooth-files)** | A file explorer |
+| **[Smooth Desktop](#smooth-desktop)** | A clock, a calendar and a list on the desktop, and wallpapers on a schedule |
+
+[CHANGELOG.md](CHANGELOG.md) has all of it. The banner above and the picture of the light theme below come from the original, where the pill
+sits in the middle of the bar.
 
 ## What it does
 
@@ -50,9 +70,11 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it. *All apps* lists everything installed, sorted by name, size, last use or date, with the details if you want them.
+Apps are in folders by what they are for; turn that off under *Settings → Start and search → Sort apps into folders*.
 
 **Several screens** swap their windows with one click on the bar, and another click swaps them back. A map shows what is where: drag a window to
-another screen, or save the whole arrangement as a layout and return to it later.
+another screen, or save the whole arrangement as a layout and return to it later. A game is never moved, and the windows that arrive on its
+screen come out in front of it. A layout can also open the apps that are closed, but it never starts a game.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
@@ -110,6 +132,43 @@ To keep a notification-area icon on the bar, open quick settings and choose *Pin
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
+## Smooth Files
+
+![Smooth Files with its preview, next to the clock and the calendar on the desktop](docs/images/files.jpg)
+
+`smooth-files.exe` is a file explorer of its own. Windows keeps the one it has, also for <kbd>Win</kbd>+<kbd>E</kbd>.
+
+- Tabs, two folders side by side, a preview, and quick look with the space bar.
+- Type to filter the folder you are in; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> searches all the folders below as well.
+- Rename many files at once and see the new names first, make and open zip archives, and undo what you did.
+- The usual shortcuts work, <kbd>F1</kbd> lists them, and <kbd>Shift</kbd>+right click brings the menu of Windows.
+
+Next to the explorer of Windows 11, on one computer in December 2026:
+
+| | Windows | Smooth Files |
+|---|---|---|
+| Open a new window on 1,000 files | 0.76 s | **0.28 s** |
+| Open a folder of 1,000 files | 0.40 s | **0.08 s** |
+| Open a folder of 100,000 files | 1.03 s | **0.15 s** |
+| Find a name among 50,000 files | 3.8 s | **0.23 s** |
+| Copy 1,000 small files | 6.5 s | **0.5 s** |
+| Zip 1,000 files | 1.4 s | **0.2 s** |
+| Unzip 1,000 files | 7.8 s | **0.7 s** |
+| Move 200 files to the Recycle Bin | 2.96 s | 3.00 s |
+| Copy one file of 512 MB | **0.27 s** | 0.44 s |
+| Sort 100,000 files | **0.04 s** | 0.06 s |
+
+These are medians of two to seven runs, with other programs busy at the time. Copying, deleting and zipping were timed in the code of Smooth Files, without its
+window. The search of Windows may be quicker in folders it has indexed.
+
+## Smooth Desktop
+
+`smooth-desktop.exe` puts a clock, a calendar and a list on the desktop, behind your windows. Drag them where you like, and right-click one for its size,
+*Wallpapers…* and *Start with Windows*. The calendar and the list show the same events and to-dos as the bar.
+
+*Wallpapers* brings your folders of pictures together. Star the ones you like, give each screen its own, and let them change every so often, by the
+time of day or by the weekday.
+
 ## Your taskbar always comes back
 
 Replacing a part of the system is only acceptable if it can never leave you without one.
@@ -122,7 +181,16 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+This fork has no download yet; the [releases of the original](https://github.com/fursonek/smooth/releases/latest) do not have what is listed above.
+To build it, get [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then:
+
+```
+git clone https://github.com/richthej/smooth
+cd smooth
+cargo build --release
+```
+
+`target\release` then has three programs that work without each other: `smooth.exe`, `smooth-files.exe` and `smooth-desktop.exe`.
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -130,21 +198,22 @@ smooth.exe              the real thing
 smooth.exe --install    copies it to your programs, with a shortcut
 ```
 
-The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
-Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
+The files are not signed, so Windows may warn about them, and Microsoft Defender has once taken a build of this fork for something harmful.
 
 `--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it, with everything it added elsewhere. Settings, to-dos and the rest live in
 `%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand. They are only deleted if you say so.
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
+**Updates** come from the original. *Update now* would replace this fork with the original program, so turn off *Settings → About → Look for new
+versions* and update by building again. This is how it works there: when there is a new version, the pill says so; a click shows what is new, and *Update now* brings
 it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+again. Nothing is installed without that click.
 
 ## What it costs
 
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
+Measured by the author of the original, before the changes of this fork. Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300,
+December 2026:
 
 | | |
 |---|---|
@@ -154,6 +223,8 @@ Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, Dece
 | Private memory, three screens | 37 MB |
 | Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
 | The guard process | under 1 MB |
+
+In this fork `smooth.exe` is 4.9 MB, `smooth-files.exe` 2.6 MB and `smooth-desktop.exe` 2.9 MB. Its memory and processor time have not been measured again.
 
 The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
 time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
@@ -203,6 +274,8 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
   Alt+Tab behave as usual there.
 - Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
   battery, laptop brightness, joining a Wi-Fi network.
+- Smooth Files and Smooth Desktop speak only English and do not work with screen readers yet.
+- Some apps have no uninstaller that Smooth can find. It says so instead.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
 
 ## The code
@@ -215,6 +288,9 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 | [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
 | [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
 | [`crates/shell`](crates/shell) | the program |
+| [`crates/kit`](crates/kit) | windows, controls and menus for the two programs below |
+| [`crates/files`](crates/files) | Smooth Files |
+| [`crates/desk`](crates/desk) | Smooth Desktop |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
 The film and the banner above are code too: see [`film`](film).
@@ -224,4 +300,5 @@ The film and the banner above are code too: see [`film`](film).
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
+Smooth was made by [fursonek](https://github.com/fursonek/smooth); this fork is not the original and is not looked after by its author.
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
