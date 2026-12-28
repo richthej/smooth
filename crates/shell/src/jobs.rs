@@ -86,6 +86,8 @@ pub enum Msg {
     Arranged(crate::arrange::Done),
     /// Windows have been sent after the video they showed.
     Followed(smooth_platform::screens::Moved),
+    /// Whether Windows starts this program by itself.
+    Autostart(bool),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -401,6 +403,16 @@ pub fn files(link: &Link, query: String) {
     });
 }
 
+/// Whether Windows starts this program. Asking takes a moment. `ours`: this copy may change how.
+pub fn autostart(link: &Link, ours: bool) {
+    let link = link.clone();
+    thread("autostart", move || {
+        if ours {
+            crate::install::leave_list();
+        }
+        link.send(Msg::Autostart(crate::install::autostart()));
+    });
+}
 pub fn weather(link: &Link, t: &Town) {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",

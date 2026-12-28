@@ -38,6 +38,22 @@ pub fn explorer_bars() -> Vec<HWND> {
     out
 }
 
+/// Whether Explorer's taskbar is complete: it puts the list of windows into it last.
+fn ready() -> bool {
+    explorer_bars().first().is_some_and(|b| unsafe { !GetPropW(*b, w!("TaskbandHWND")).is_invalid() })
+}
+/// Right after signing in there is no taskbar yet, so nothing whose state could be kept. Wait for it, but not longer than that.
+pub fn wait(time: Duration) -> bool {
+    let since = Instant::now();
+    while !ready() {
+        if since.elapsed() > time {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    true
+}
+
 // Commands of Explorer's taskbar. Microsoft does not document the numbers. The official ways look for the first taskbar and may find
 // ours, or end in a message that no program can open this.
 const RUN: usize = 401;

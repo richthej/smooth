@@ -4,7 +4,7 @@ use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::{apps, taskbar, util};
+use smooth_platform::{apps, signin, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -31,17 +31,41 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
-pub fn autostart() -> bool {
+/// What is in the list of programs that Windows starts one after the other, unless it is switched off there.
+fn listed() -> Option<String> {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    util::reg_text(HKEY_CURRENT_USER, RUN, APP).filter(|_| !off)
+}
+fn unlist() {
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+}
+pub fn autostart() -> bool {
+    listed().is_some() || signin::on(APP)
 }
 pub fn set_autostart(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        start_with_windows(&exe().to_string_lossy())
     } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        unlist();
+        signin::remove(APP);
         Ok(())
+    }
+}
+fn start_with_windows(path: &str) -> Done {
+    if signin::set(APP, path).is_ok() {
+        // Not before: one of the two there always has to be.
+        unlist();
+        return Ok(());
+    }
+    // Where tasks are not allowed there still is the list.
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))
+}
+/// Earlier versions put themselves into the list, where others can hold them up for minutes.
+pub fn leave_list() {
+    if listed().is_some_and(|v| v.trim_matches('"').eq_ignore_ascii_case(&exe().to_string_lossy())) {
+        let _ = set_autostart(true);
     }
 }
 
@@ -95,8 +119,8 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        if autostart() {
+            start_with_windows(&path)?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }

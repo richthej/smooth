@@ -225,7 +225,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("sound", move || unsafe {
-        let Ok(e) = enumerator() else { return };
+        let Ok(e) = crate::util::patiently(enumerator) else { return };
         let refresh = || {
             let own = own.clone();
             Listener(Box::new(move || drop(own.send(Cmd::Refresh))))

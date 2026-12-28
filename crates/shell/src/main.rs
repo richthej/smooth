@@ -87,7 +87,18 @@ fn main() {
     }
 }
 
+/// Whether the user has just signed in, and Windows itself is still starting.
+pub fn early() -> bool {
+    util::signed_in().is_some_and(|t| t < Duration::from_secs(120))
+}
+
 fn run(trial: bool) {
+    if !trial && early() {
+        taskbar::wait(Duration::from_secs(20));
+    }
+    if guard::in_task() && guard::leave_task() {
+        return;
+    }
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.

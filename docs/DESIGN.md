@@ -171,6 +171,16 @@ The bar reserves its strip as an ordinary app bar, so maximised windows end abov
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 
+### Signing in
+
+Explorer starts the programs in the `Run` key one after the other and waits for each, so whoever came last can be minutes late. Smooth has a task of the Task
+Scheduler instead (`signin.rs`), which belongs to the user and starts at once. Where tasks are not allowed it falls back to the key, and `leave_list` moves
+copies over that are still in it. Windows ties a task and all it starts together and lets nobody out,
+so Smooth has Explorer start it once more (`guard::leave_task`).
+
+That early there is no taskbar yet. Smooth waits for a complete one, for 20 seconds at most: only then is there a state to keep, and everything after that
+goes as it would later. Whatever else Windows does not have ready yet is asked for again (`util::patiently`).
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle

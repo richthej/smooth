@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::*;
 
 /// What a program that has panicked ends with.
@@ -24,6 +25,31 @@ pub fn start() {
 /// "End process tree" in Task Manager does not reach it.
 pub fn detach(pid: u32) {
     spawn("--watch", pid);
+}
+
+/// Whether the Task Scheduler started this copy.
+pub fn in_task() -> bool {
+    util::parent().is_some_and(|p| p.eq_ignore_ascii_case("svchost.exe"))
+}
+/// Windows ties to a task whatever that starts, so also every app that is opened from the bar, and the task would have to
+/// go on for as long as any of them. It lets nobody out, so Explorer has to start another copy. `false` if this one has to do.
+pub fn leave_task() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = exe.to_string_lossy().into_owned();
+    // The desktop may take a little longer than the taskbar.
+    let asked = std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        wait_for(|| util::run_from_desktop(&exe).is_ok())
+    });
+    asked.join().unwrap_or(false) && wait_for(running)
+}
+fn wait_for(done: impl Fn() -> bool) -> bool {
+    (0..50).any(|n| {
+        if n > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        done()
+    })
 }
 
 /// The guard itself.

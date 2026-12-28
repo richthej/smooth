@@ -1,0 +1,107 @@
+//! Starting as soon as somebody signs in.
+//!
+//! Windows works through its list of programs to start (the `Run` key) one by one, and waits for each of them. The last one
+//! can be minutes behind. A task of the Task Scheduler does not stand in that line. It belongs to the user and needs no
+//! administrator.
+use windows::core::*;
+use windows::Win32::Foundation::VARIANT_TRUE;
+use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::TaskScheduler::*;
+use windows::Win32::System::Variant::VARIANT;
+
+/// The user with the computer or domain in front.
+fn user() -> String {
+    unsafe {
+        let (mut b, mut n) = ([0u16; 512], 512u32);
+        if GetUserNameExW(NameSamCompatible, Some(PWSTR(b.as_mut_ptr())), &mut n) {
+            return crate::util::text(&b);
+        }
+    }
+    let var = |k| std::env::var(k).unwrap_or_default();
+    format!("{}\\{}", var("USERDOMAIN"), var("USERNAME"))
+}
+/// All users of a computer share the list of tasks.
+fn name(app: &str, user: &str) -> String {
+    format!("{app} for {}", user.rsplit('\\').next().unwrap_or(user))
+}
+fn definition(app: &str, user: &str, exe: &str, dir: &str) -> String {
+    let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let (user, exe, dir) = (safe(user), safe(exe), safe(dir));
+    // Left to itself a task gets less of the processor and the disk than others, is not started on battery, and is ended after three days.
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Author>{user}</Author><Description>Starts {app} when you sign in. Switch it off in the settings of {app}.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Me"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Me"><Exec><Command>{exe}</Command><WorkingDirectory>{dir}</WorkingDirectory></Exec></Actions>
+</Task>"#
+    )
+}
+
+fn folder() -> Result<ITaskFolder> {
+    unsafe {
+        // Whatever it is already, it will do.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+        let none = VARIANT::default();
+        s.Connect(&none, &none, &none, &none)?;
+        s.GetFolder(&BSTR::from("\\"))
+    }
+}
+fn register(app: &str, exe: &str, how: TASK_CREATION) -> Result<()> {
+    let user = user();
+    let xml = definition(app, &user, exe, &std::env::var("USERPROFILE").unwrap_or_default());
+    let none = VARIANT::default();
+    unsafe {
+        let f = folder()?;
+        // Asked only to look at it, Windows has no task to hand back, and says so without an error.
+        match f.RegisterTask(&BSTR::from(name(app, &user)), &BSTR::from(xml), how.0, &none, &none, TASK_LOGON_INTERACTIVE_TOKEN, &none) {
+            Err(e) if e.code().is_err() => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+pub fn on(app: &str) -> bool {
+    unsafe { folder().and_then(|f| f.GetTask(&BSTR::from(name(app, &user())))).and_then(|t| t.Enabled()).is_ok_and(|e| e == VARIANT_TRUE) }
+}
+pub fn set(app: &str, exe: &str) -> Result<()> {
+    register(app, exe, TASK_CREATE_OR_UPDATE)
+}
+pub fn remove(app: &str) {
+    let _ = unsafe { folder().and_then(|f| f.DeleteTask(&BSTR::from(name(app, &user())), 0)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_stays_what_it_is() {
+        assert_eq!(name("Smooth", r"PC\ann"), "Smooth for ann");
+        let d = definition("Smooth", r"PC\ann", r"C:\Q&A <1>\smooth.exe", r"C:\Users\ann");
+        assert!(d.contains(r"<Command>C:\Q&amp;A &lt;1&gt;\smooth.exe</Command>"));
+        assert_eq!(d.matches(r"<UserId>PC\ann</UserId>").count(), 2);
+    }
+    #[test]
+    fn windows_understands_the_task() {
+        // Only looked at, nothing is registered.
+        let app = "Smooth test";
+        register(app, r"C:\Q&A\smooth.exe", TASK_VALIDATE_ONLY).unwrap();
+        assert!(!on(app));
+        let bad = unsafe {
+            folder().unwrap().RegisterTask(&BSTR::from(app), &BSTR::from("<Task/>"), TASK_VALIDATE_ONLY.0, &VARIANT::default(), &VARIANT::default(), TASK_LOGON_INTERACTIVE_TOKEN, &VARIANT::default())
+        };
+        assert!(bad.is_err_and(|e| e.code().is_err()));
+    }
+}

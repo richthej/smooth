@@ -288,6 +288,18 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         r.0 as isize > 32
     }
 }
+/// Have Explorer start a program, as if it had been opened on the desktop. It then has nothing to do with this one.
+pub fn run_from_desktop(path: &str) -> Result<()> {
+    use windows::Win32::System::Variant::VARIANT;
+    unsafe {
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let (none, mut w) = (VARIANT::default(), 0);
+        let desktop = all.FindWindowSW(&VARIANT::from(CSIDL_DESKTOP as i32), &none, SWC_DESKTOP, &mut w, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let folder: IShellFolderViewDual = browser.QueryActiveShellView()?.GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?.cast()?;
+        folder.Application()?.cast::<IShellDispatch2>()?.ShellExecute(&BSTR::from(path), &none, &none, &none, &VARIANT::from(SW_SHOWNORMAL.0))
+    }
+}
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
     unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, None, SW_SHOWNORMAL).0 as isize > 32 }
@@ -337,6 +349,44 @@ pub fn watch_dir(dir: std::path::PathBuf, tell: impl Fn() + Send + 'static) {
     });
 }
 
+/// The file name of the program that started this one, as long as it still runs.
+pub fn parent() -> Option<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut all = vec![];
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            all.push((e.th32ProcessID, e.th32ParentProcessID, text(&e.szExeFile)));
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+        let me = all.iter().find(|p| p.0 == std::process::id())?.1;
+        all.into_iter().find(|p| p.0 == me).map(|p| p.2)
+    }
+}
+/// How long ago the user signed in.
+pub fn signed_in() -> Option<std::time::Duration> {
+    use windows::Win32::System::RemoteDesktop::*;
+    unsafe {
+        let (mut p, mut n) = (PWSTR::null(), 0);
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfo, &mut p, &mut n).ok()?;
+        let i = (n as usize >= size_of::<WTSINFOW>()).then(|| (p.0 as *const WTSINFOW).read_unaligned());
+        WTSFreeMemory(p.0 as _);
+        i.filter(|i| i.LogonTime > 0 && i.CurrentTime >= i.LogonTime).map(|i| std::time::Duration::from_nanos((i.CurrentTime - i.LogonTime) as u64 * 100))
+    }
+}
+/// Right after signing in not all of Windows is there yet. So ask again, for half a minute.
+pub fn patiently<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..30 {
+        if let Ok(v) = f() {
+            return Ok(v);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    f()
+}
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

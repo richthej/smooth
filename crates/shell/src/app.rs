@@ -288,7 +288,6 @@ impl App {
         st.layouts = store::load(&file("layouts.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
-        st.autostart = crate::install::autostart();
         st.haiku = crate::folders::Haiku::load();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -386,7 +385,13 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         jobs::lists(&a.link);
+        jobs::autostart(&a.link, !run.trial && !run.hands_off);
         a.refresh_apps();
+        if crate::early() {
+            // The list of apps may not be complete yet.
+            a.apps_again = vec![30_000, 10_000];
+            a.after(Tick::Apps, 5000);
+        }
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -963,6 +968,12 @@ impl App {
             Msg::Key(k) => self.key(k),
             Msg::Arranged(d) => self.arranged(d),
             Msg::Followed(m) => self.followed(m),
+            Msg::Autostart(on) => {
+                if st.autostart != on {
+                    st.autostart = on;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1902,7 +1913,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.drafts.remove(&Field::ClaudeKey);
-                self.st.autostart = crate::install::autostart();
+                jobs::autostart(&self.link, false);
                 self.st.claude_ready = crate::install::claude_ready();
                 self.st.drafts.remove(&Field::Fonts);
                 if matches!(p, Page::Look | Page::Fonts) {
