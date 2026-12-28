@@ -136,6 +136,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "smooth-desk"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smooth-core",
+ "smooth-kit",
+ "smooth-platform",
+ "windows",
+ "winresource",
+]
+
+[[package]]
+name = "smooth-files"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smooth-core",
+ "smooth-kit",
+ "smooth-platform",
+ "windows",
+ "windows-core",
+ "winresource",
+]
+
+[[package]]
+name = "smooth-kit"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smooth-compose",
+ "smooth-core",
+ "smooth-motion",
+ "smooth-platform",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "smooth-motion"
 version = "0.6.0"
 

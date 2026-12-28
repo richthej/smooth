@@ -1,0 +1,19 @@
+[package]
+name = "smooth-kit"
+description = "Windows, controls and menus for programs that look and move like Smooth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+smooth-core.workspace = true
+smooth-motion.workspace = true
+smooth-compose.workspace = true
+smooth-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true

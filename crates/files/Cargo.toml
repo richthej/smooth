@@ -1,0 +1,24 @@
+[package]
+name = "smooth-files"
+description = "A quick file explorer in the look of Smooth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "smooth-files"
+path = "src/main.rs"
+
+[dependencies]
+smooth-core.workspace = true
+smooth-kit.workspace = true
+smooth-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
