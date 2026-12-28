@@ -1,5 +1,6 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
+use crate::arrange::Plan;
 use crate::jobs;
 use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
@@ -61,6 +62,15 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
+            Act::Swap(a, b) => self.rearrange(Plan::Swap(a, b)),
+            Act::Gather(to) => self.rearrange(Plan::Gather(to)),
+            Act::PutBack => self.rearrange(Plan::Back),
+            Act::PickScreen(id) => self.pick_screen(id),
+            Act::SaveLayout => self.save_layout(),
+            Act::UseLayout(i) => self.use_layout(i),
+            Act::NameLayout(i) => self.name_layout(i),
+            Act::RefreshLayout(i) => self.refresh_layout(i),
+            Act::DropLayout(i) => self.drop_layout(i),
 
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -84,10 +94,14 @@ impl App {
                 self.set(|c| c.bar.start_pins = Some(v));
             }
             Act::Uninstall(id) => {
-                self.expect();
-                self.close(false);
                 if let Some(a) = self.st.app(&id).cloned() {
-                    if matches!(a.remove, Remove::Package(_)) {
+                    // Nothing else opens for a package, so the next one can go right after it.
+                    let quiet = matches!(a.remove, Remove::Package(_));
+                    if !quiet || self.st.shelf != Some(Shelf::All) {
+                        self.expect();
+                        self.close(false);
+                    }
+                    if quiet {
                         self.say(&tr("Uninstalling {}").replace("{}", &a.name), "");
                     }
                     jobs::uninstall(&self.link, a);
@@ -140,6 +154,7 @@ impl App {
                     // Do not wait for the player to answer.
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                        self.st.paused = (!t.playing).then_some(t.at);
                         self.dirty |= topic::MEDIA;
                     }
                 }
@@ -168,6 +183,33 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::Shelf(s) => {
+                // What was typed was for the list it was typed in.
+                self.st.drafts.insert(Field::Search, TextBox::default());
+                self.st.results.clear();
+                if s == Some(Shelf::All) {
+                    self.weigh();
+                }
+                self.st.shelf = s;
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::Order(o) => self.set(|c| {
+                let s = &mut c.search;
+                (s.back, s.order) = (s.order == o && !s.back, o);
+            }),
+            Act::Details => self.set(|c| c.search.details ^= true),
+            Act::Everywhere => {
+                self.st.shelf = None;
+                self.edited(Field::Search);
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::Among(word) => {
+                self.act(Act::Shelf(Some(Shelf::All)), at);
+                self.st.drafts.insert(Field::Search, TextBox::new(&word));
+                self.set_field(Some(Field::Search));
+            }
+            Act::SortApps => self.sort_apps(true),
+            Act::ForgetKey => self.forget_key(),
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -529,6 +571,15 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Fonts => {
+                let marked = self.st.marked().map(|t| t.name.clone());
+                match marked {
+                    Some(name) if name != self.st.cfg.look.font => self.set(|c| c.look.font = name),
+                    // It is the one already: done here.
+                    Some(_) => self.open(What::Settings(Page::Look), None, None),
+                    None => {}
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -565,11 +616,21 @@ impl App {
                 self.set_field(None);
                 self.dirty |= topic::VIEW;
             }
-            Field::Town => {
-                if let Some(t) = self.st.towns.first().cloned() {
+            Field::ClaudeKey => {
+                if !text.is_empty() && self.keep_key(&text) {
                     clear(self);
                     self.set_field(None);
-                    self.set(|c| c.weather.town = Some(t));
+                }
+            }
+            Field::Town => {
+                match self.st.towns.as_ref().filter(|t| t.asked == text).map(|t| t.list().first().cloned()) {
+                    Some(Some(t)) => {
+                        clear(self);
+                        self.set_field(None);
+                        self.set(|c| c.weather.town = Some(t));
+                    }
+                    // Not asked yet about all that is written there, or in vain.
+                    _ => self.later(Tick::Towns, 0),
                 }
             }
             Field::Calendar => {
@@ -603,7 +664,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Github | Field::Layout => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -612,12 +673,12 @@ impl App {
         let t = self.st.draft(f).trim().to_string();
         match f {
             Field::Name => self.set(|c| c.general.name = t),
-            Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
             }
+            Field::Layout => self.layout_named(t),
             _ => {}
         }
     }

@@ -2,23 +2,34 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Seat};
+use smooth_core::config::{Count, Island, Seat, Units};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
+use std::rc::Rc;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+/// One town among those that were found.
+const TOWN: f32 = 48.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
+        What::Weather if st.cfg.weather.town.is_none() => {
+            let rows = match &st.towns {
+                Some(t) if t.trouble().is_none() => t.list().len() as f32 * TOWN,
+                _ => TOWN,
+            };
+            (400.0, PAD * 2.0 + 30.0 + 44.0 + 8.0 + rows + 10.0 + 36.0)
+        }
+        What::Weather if st.weather.is_none() => (400.0, 170.0),
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
@@ -34,8 +45,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Screens => super::screens::size(st),
             Island::Apps => {
-                let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
+                let n = st.tasks_in(ctx).1.len().max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
@@ -44,7 +56,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
+pub fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
@@ -68,6 +80,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         _ => return,
     };
     match i {
+        Island::Screens => super::screens::draw(ui),
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
@@ -142,9 +155,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
         Island::Apps => {
-            let tasks = st.tasks_on(ui.ctx.monitor);
-            let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
-            for (n, t) in rest.iter().enumerate() {
+            for (n, t) in st.tasks_in(ui.ctx).1.iter().enumerate() {
                 let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
                 let name = st.app_name(&t.id);
                 let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
@@ -193,21 +204,60 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     }
 }
 
+/// Before there is any weather: whose should it be?
+fn towns(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    title(ui, &mut a, tr("Weather"), "");
+    ui.field(a.cut_top(44.0), Field::Town, tr("Search for a town"), Some(g::SEARCH), 14.0);
+    a.cut_top(8.0);
+    let units = a.cut_bottom(36.0);
+    a.cut_bottom(10.0);
+    match &st.towns {
+        None => {
+            ui.para(tr("Weather comes from Open-Meteo once you choose one"), a.inset(4.0, 6.0), 12.5, c.dim);
+        }
+        Some(t) => {
+            if let Some(why) = t.trouble() {
+                ui.center(why, a, 13.0, 400, c.dim);
+            }
+            for (i, town) in t.list().iter().enumerate() {
+                let r = a.cut_top(TOWN);
+                // This one is for Enter.
+                if i == 0 && ui.st.field == Some(Field::Town) {
+                    ui.out.ring = Some((r.inset(0.0, 1.5), 12.0));
+                }
+                let q = r.inset(12.0, 5.0);
+                ui.text(&town.name, rect(q.x, q.y, q.w, 20.0), 13.5, 600, c.text);
+                ui.text(&town.region, rect(q.x, q.y + 20.0, q.w, 17.0), 12.0, 400, c.dim);
+                ui.spot(r.inset(0.0, 1.5), &town.name, 12.0, Act::Town(town.clone())).detail = town.region.clone();
+            }
+        }
+    }
+    let unit = |name: &str, u: Units| (name.to_string(), st.cfg.weather.units == u, Act::Set(Rc::new(move |c| c.weather.units = u)));
+    ui.segments(units, &[unit("°C", Units::Celsius), unit("°F", Units::Fahrenheit)]);
+}
 fn weather(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let Some(w) = &st.weather else { return };
-    let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
+    let Some(place) = &st.cfg.weather.town else { return towns(ui, a) };
+    let town = place.name.as_str();
+    let Some(w) = &st.weather else { return ui.empty(a, g::SUN, town, tr("Nothing to show yet")) };
     let mut h = a.cut_top(64.0);
     ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
+    // Another town, or other units.
+    let name = ui.p.measure(town, 15.0, 600).min(h.w) + 16.0;
+    let s = ui.spot(rect(h.right() - name + 8.0, h.y + 8.0, name, 26.0), town, 10.0, Act::Open(What::Settings(Page::Feeds)));
+    s.tip = Some(tr("Open settings").into());
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(8.0);
+    let wind = match st.cfg.weather.units {
+        Units::Celsius => format!("{:.0} {}", w.wind, tr("km/h")),
+        Units::Fahrenheit => format!("{:.0} mph", w.wind / 1.609),
+    };
     let row = a.cut_top(24.0).columns(3, 4.0);
-    for (r, (l, v)) in
-        row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h"))), (tr("Humidity"), smooth_core::i18n::percent(w.humidity.round()))])
-    {
+    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), wind), (tr("Humidity"), smooth_core::i18n::percent(w.humidity.round()))]) {
         let lw = ui.p.measure(l, 12.0, 400) + 5.0;
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
@@ -236,7 +286,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
-fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
+pub fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
     use smooth_core::feeds::Sky::*;
     match s {
         Clear => tr("Clear"),
@@ -599,7 +649,7 @@ mod tests {
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();
-        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1, pill: f32::MAX };
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         st.cfg.home.media = false;

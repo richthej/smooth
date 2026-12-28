@@ -15,7 +15,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
+**The bar** has one island per thing: apps, clock and status, weather, memory, processor, disks, network, AI plan limits, GitHub
 activity, screen time, wallpaper. It has three parts: widgets on the left, your apps in the middle of the screen, the pill and
 the clock on the right. Drag islands within a part or to another one, and drag apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
@@ -32,10 +32,11 @@ light up from the point of the click, islands rise to meet the pointer. There is
 three speeds.
 
 **The pill** shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+notification, a volume change, a microphone or camera in use, a login code to copy. With nothing to show it is not there.
+Click it, or the clock, for the home panel:
 
 - player with seeking, timer and focus mode;
-- stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
+- stash: the last things you copied, and files you dropped on the pill or the clock, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
@@ -48,7 +49,10 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
-its file is, or uninstalls it.
+its file is, or uninstalls it. *All apps* lists everything installed, sorted by name, size, last use or date, with the details if you want them.
+
+**Several screens** swap their windows with one click on the bar, and another click swaps them back. A map shows what is where: drag a window to
+another screen, or save the whole arrangement as a layout and return to it later.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
@@ -82,6 +86,8 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
+| <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | swap the windows of this screen with those of the main one |
+| <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that saved layout |
 | middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
@@ -97,7 +103,8 @@ whether each shows all open apps or only those with a window on that screen.
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
-Apps you open stay on the bar. Unpin one from its right-click menu and it stays off, or turn off *Settings → Bar → Apps → Keep opened apps on the bar*.
+Your apps are always in the middle of the screen: first the pinned ones, then, behind a thin line, the others that are open. Drag an open app over the
+line to pin or unpin it, or use its right-click menu. When space runs out, pinned apps that are closed go under *…* first.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
@@ -164,6 +171,7 @@ else talks to the network only once you switch it on:
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
+| Folders in Start | the names of your installed apps and of the folders, to [Anthropic](https://platform.claude.com), once you enter an API key. Without one they are sorted on your computer |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
 pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and

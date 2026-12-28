@@ -43,6 +43,9 @@ fn inside(file: &str, folder: &str) -> bool {
     file.strip_prefix(folder).is_some_and(|r| r.starts_with('\\'))
 }
 /// A folder many programs share says nothing about one of them.
+pub fn common(folder: &str) -> bool {
+    shared(&path(folder))
+}
 fn shared(folder: &str) -> bool {
     let all = ["program files", "program files (x86)", "programs", "programdata", "common files", "windows", "users", "appdata", "local", "roaming", "games", "package cache"];
     let v: Vec<&str> = folder.split('\\').collect();
@@ -66,6 +69,16 @@ fn plain(name: &str) -> String {
     };
     let s = s.split_whitespace().filter(extra).collect::<Vec<_>>().join(" ");
     s.strip_prefix("microsoft ").map(String::from).unwrap_or(s)
+}
+
+/// The version in a name: `Python 3.13.7 (64-bit)` → `3.13.7`.
+fn version(name: &str) -> Option<&str> {
+    let words = name.split(|c: char| c.is_whitespace() || "()".contains(c)).map(|w| w.trim_start_matches(['v', 'V']));
+    words.into_iter().find(|w| w.contains('.') && w.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+}
+/// Whether the shorter one says the same as the longer one, as far as it goes: 3.13 and 3.13.7.
+fn agree(a: &str, b: &str) -> bool {
+    a.split('.').zip(b.split('.')).all(|(a, b)| a == b)
 }
 
 /// All entries, prepared for being asked about many apps.
@@ -94,8 +107,8 @@ impl Entries {
         Entries(v)
     }
     /// The entry that belongs to an app. `file` is its program, or nothing if it only borrows somebody else's.
-    pub fn find(&self, name: &str, file: &str) -> Option<&Entry> {
-        let (file, name) = (path(file), plain(name));
+    pub fn find(&self, app: &str, file: &str) -> Option<&Entry> {
+        let (file, name) = (path(file), plain(app));
         let score = |k: &Known| {
             let mut s = (!name.is_empty() && k.name == name) as usize * 1000;
             if file.is_empty() {
@@ -116,6 +129,13 @@ impl Entries {
         };
         let mut best: Vec<(usize, &Entry)> = self.0.iter().map(|k| (score(k), &k.entry)).filter(|e| e.0 > 0).collect();
         best.sort_by_key(|e| std::cmp::Reverse(e.0));
+        // Several versions of one program next to each other.
+        if let (Some(v), Some(top)) = (version(app), best.first().map(|e| e.0)) {
+            let of = |e: &&(usize, &Entry)| e.0 == top && version(&e.1.name).is_some_and(|w| agree(v, w));
+            if let [one] = best.iter().filter(of).collect::<Vec<_>>()[..] {
+                return Some(one.1);
+            }
+        }
         match best[..] {
             [] => None,
             [a, b, ..] if a.0 == b.0 && a.1.command != b.1.command => None,
@@ -125,7 +145,21 @@ impl Entries {
 }
 /// What to ask about: the app, or what goes with it if that is known by another name.
 pub fn title(app: &str, e: &Entry) -> String {
-    if plain(app) == plain(&e.name) { app } else { e.name.trim() }.to_string()
+    if same(app, &e.name) { app } else { e.name.trim() }.to_string()
+}
+/// Whether two names mean the same program.
+pub fn same(a: &str, b: &str) -> bool {
+    plain(a) == plain(b)
+}
+/// The word to look for a program with: `AMD Software: Adrenalin Edition` → `amd`.
+pub fn word(app: &str) -> String {
+    plain(app).split(|c: char| !c.is_alphanumeric()).find(|w| w.chars().count() > 1).unwrap_or(app).to_string()
+}
+/// The path of the picture an entry names, without the number behind it.
+pub fn picture(e: &Entry) -> String {
+    let p = e.icon.trim();
+    let p = p.rsplit_once(',').filter(|(_, n)| n.trim().parse::<i32>().is_ok()).map_or(p, |t| t.0);
+    p.trim().trim_matches('"').to_string()
 }
 
 /// A command line as a program and the rest. `exists` settles where an unquoted path with spaces ends.
@@ -198,6 +232,23 @@ mod tests {
         assert_eq!(found(&l, "Edit", r"D:\Stuff\Editor2\e.exe"), None);
     }
     #[test]
+    fn the_right_one_of_several_versions() {
+        let l = [
+            e("Python 3.12.10 (64-bit)", "", "", r#""C:\Cache\{a}\python-3.12.10-amd64.exe"  /uninstall"#),
+            e("Python 3.13.7 (64-bit)", "", "", r#""C:\Cache\{b}\python-3.13.7-amd64.exe"  /uninstall"#),
+            e("Python 3.1.4 (64-bit)", "", "", r#""C:\Cache\{c}\python-3.1.4-amd64.exe"  /uninstall"#),
+            e("Engine 5.3", "", "", r"D:\Engine53\un.exe"),
+            e("Engine 5.3", "", "", r"D:\Engine53b\un.exe"),
+        ];
+        let python = r"C:\Users\a\AppData\Local\Programs\Python\Python313\python.exe";
+        assert_eq!(found(&l, "Python 3.13 (64-bit)", python), Some("Python 3.13.7 (64-bit)"));
+        assert_eq!(found(&l, "Python 3.1 (64-bit)", ""), Some("Python 3.1.4 (64-bit)"));
+        // Any of them could be meant.
+        assert_eq!((found(&l, "Python", ""), found(&l, "Python 3", ""), found(&l, "Python 3.9", "")), (None, None, None));
+        assert_eq!(found(&l, "Engine 5.3", ""), None);
+        assert_eq!((version("7-Zip 24.08 (x64)"), version("Dock v3.1"), version("Paint 3D"), version("a.b ...")), (Some("24.08"), Some("3.1"), None, None));
+    }
+    #[test]
     fn a_web_app_is_not_its_browser() {
         let l = [
             e("Browser", r"C:\Program Files\B\Application", r"C:\Program Files\B\Application\b.exe,0", r#""C:\Program Files\B\Application\1.2\setup.exe" --uninstall"#),
@@ -231,5 +282,7 @@ mod tests {
     fn the_question_names_what_goes() {
         assert_eq!(title("Dock", &e("Dock version 3.1", "", "", "")), "Dock");
         assert_eq!(title("7-Zip Help", &e("7-Zip 24.08", "", "", "")), "7-Zip 24.08");
+        assert_eq!(["AMD Software: Adrenalin Edition", "Microsoft Edge", "7-Zip 24.08", "X"].map(word), ["amd", "edge", "zip", "X"]);
+        assert_eq!([r#""C:\a b\u.exe",0"#, r"C:\a,b\u.ico", r"C:\u.exe,-101", ""].map(|i| picture(&e("", "", i, ""))), [r"C:\a b\u.exe", r"C:\a,b\u.ico", r"C:\u.exe", ""]);
     }
 }

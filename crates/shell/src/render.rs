@@ -12,6 +12,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
+use smooth_core::programs::Order;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{Picture, Sort, StashKind};
@@ -99,11 +100,98 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-folder" => {
+            st.shelf = st.folders.get(1).map(|f| Shelf::Folder(f.name.clone()));
+            What::Start
+        }
+        "start-all" | "start-size" | "start-details" | "start-few" | "start-nothing" => {
+            st.shelf = Some(Shelf::All);
+            st.field = Some(Field::Search);
+            let s = &mut st.cfg.search;
+            s.details = matches!(name, "start-details" | "start-few");
+            s.order = if matches!(name, "start-size" | "start-few") { Order::Size } else { Order::Name };
+            if let Some(q) = [("start-few", "micro"), ("start-nothing", "zzz")].iter().find(|q| q.0 == name) {
+                st.drafts.insert(Field::Search, TextBox::new(q.1));
+            }
+            What::Start
+        }
+        "start-apps" => {
+            st.cfg.search.folders = false;
+            What::Start
+        }
+        "settings-key" | "settings-badkey" => {
+            st.haiku.key = true;
+            st.haiku.sorted.folders = st.folders.clone();
+            st.haiku.why = (name == "settings-badkey").then_some(smooth_core::folders::Why::Odd);
+            What::Settings(Page::Search)
+        }
+        "settings-fonts" | "settings-fontsearch" | "settings-nofont" => {
+            st.fonts = smooth_compose::fonts::installed(smooth_core::i18n::tag());
+            st.field = Some(Field::Fonts);
+            st.cfg.look.font = if name == "settings-nofont" { "Nowhere Sans".into() } else { "Georgia".into() };
+            if name == "settings-fontsearch" {
+                st.drafts.insert(Field::Fonts, TextBox::new("con"));
+            }
+            What::Settings(if name == "settings-nofont" { Page::Look } else { Page::Fonts })
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
             st.results = crate::search::results(st, "no");
             What::Start
+        }
+        "screens" | "screens-pick" | "screens-drag" | "screens-name" | "screens-none" | "screens-two" => {
+            desk(st);
+            match name {
+                "screens-pick" => st.picked = Some(3),
+                "screens-drag" => {
+                    let at = (120.0, 170.0);
+                    let win = st.seen.iter().find(|s| s.screen == 1).map_or(0, |s| s.win);
+                    st.mini = Some(crate::arrange::Mini { win, at, grip: (20.0, 14.0), over: views::screens::over(st, at) });
+                }
+                "screens-name" => {
+                    st.naming = Some(1);
+                    st.field = Some(Field::Layout);
+                    st.drafts.insert(Field::Layout, TextBox::new("Evening"));
+                }
+                "screens-none" => st.layouts.clear(),
+                "screens-two" => {
+                    st.desk.truncate(2);
+                    st.layouts.truncate(1);
+                }
+                _ => {}
+            }
+            crate::arrange::PANEL
+        }
+        "menu-screen" | "menu-layout" => {
+            desk(st);
+            What::Menu(if name == "menu-layout" { Menu::Layout(0) } else { Menu::Screen(2) })
+        }
+        "bar-full" | "bar-full-song" | "bar-full-toast" | "bar-full-volume" => {
+            desk(st);
+            st.code = None;
+            st.cfg.bar.order = vec![Island::Cpu, Island::Pill, Island::Apps, Island::Disk, Island::Weather, Island::Screens, Island::Status];
+            let more = st.tasks.clone();
+            st.tasks = (0..5).flat_map(|_| more.clone()).take(25).collect();
+            if name != "bar-full-song" {
+                (st.track, st.timer) = (None, None);
+            }
+            match name {
+                "bar-full-toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: Instant::now() + Duration::from_secs(60), to: To::Sender }),
+                "bar-full-volume" => st.volume_until = Some(Instant::now() + Duration::from_secs(60)),
+                _ => {}
+            }
+            return Some(vec![]);
+        }
+        "bar-screens" | "bar-other" => {
+            desk(st);
+            if name == "bar-other" {
+                st.desk.rotate_left(1);
+                for (i, d) in st.desk.iter_mut().enumerate() {
+                    d.primary = i == 0;
+                }
+            }
+            return Some(vec![]);
         }
         "code" => What::Code,
         "update" | "updating" | "updated" | "stuck" => {
@@ -204,10 +292,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "weather-none" | "weather-towns" | "weather-nothing" => {
+            st.cfg.weather.town = None;
+            st.weather = None;
+            let town = |name: &str, region: &str| Town { name: name.into(), region: region.into(), lat: 0.0, lon: 0.0 };
+            let found = match name {
+                "weather-towns" => vec![town("London", "England, United Kingdom"), town("London", "Ontario, Canada"), town("London", "Kentucky, United States")],
+                _ => vec![],
+            };
+            st.field = Some(Field::Town);
+            if name != "weather-none" {
+                st.drafts.insert(Field::Town, TextBox::new("London"));
+                st.towns = Some(Towns { asked: "London".into(), found: Some(found) });
+            }
+            What::Weather
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "menu-stays" => What::Menu(Menu::Uninstall("Microsoft.Paint_8wekyb3d8bbwe!App".into())),
+        "menu-installed" => What::Menu(Menu::StartApp("entry:0Runtime".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
@@ -241,6 +346,34 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// Four screens with a few windows, and two layouts.
+fn desk(st: &mut State) {
+    use os::screens::{Screen, Seen};
+    use smooth_core::screens::{Layout, Mark, Shape, Spot};
+    let places = [(0.0, 0.0, 3840.0, 2160.0), (974.0, -1080.0, 1920.0, 1080.0), (-3840.0, 0.0, 3840.0, 2160.0), (3840.0, 130.0, 1920.0, 1080.0)];
+    let one = |(i, p): (usize, &(f32, f32, f32, f32))| {
+        let place = rect(p.0, p.1, p.2, p.3);
+        let work = rect(p.0, p.1, p.2, p.3 - 60.0);
+        Screen { id: i as isize + 1, name: ["", "S24F350", "LG TV", ""][i].into(), mark: Mark::default(), place, work, scale: if p.2 > 2000.0 { 1.5 } else { 1.0 }, primary: i == 0 }
+    };
+    st.desk = places.iter().enumerate().map(one).collect();
+    let parts = [[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 1.0], [0.0, 0.0, 1.0, 1.0], [0.1, 0.1, 0.55, 0.6], [0.35, 0.25, 0.6, 0.65], [0.0, 0.0, 1.0, 1.0]];
+    let on = [0usize, 0, 1, 2, 2, 3];
+    let wins: Vec<(isize, String)> = st.wins.iter().filter(|w| !w.minimized).filter_map(|w| Some((w.hwnd, st.owner.get(&w.hwnd)?.clone()))).collect();
+    st.seen = wins
+        .iter()
+        .zip(parts.iter().zip(on))
+        .map(|((win, _), (part, n))| {
+            let frame = smooth_core::screens::unshare(*part, st.desk[n].work);
+            Seen { win: *win, screen: st.desk[n].id, frame, edges: [0.0; 4], shape: Shape::Normal, minimized: false, stretch: true, under: None }
+        })
+        .collect();
+    let spots = |n: usize| wins.iter().take(n).map(|w| Spot { app: w.1.clone(), title: String::new(), screen: 0, part: parts[0], shape: Shape::Normal, minimized: false }).collect();
+    st.layouts = vec![Layout { name: "Work".into(), screens: vec![], windows: spots(4) }, Layout { name: "Layout 2".into(), screens: vec![], windows: spots(2) }];
+    st.can_undo = true;
+    st.cfg.bar.switch(Island::Screens);
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -313,7 +446,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { apps: 10, pill: f32::MAX, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -451,9 +584,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, pill: f32::MAX, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (1920.0, 160.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)
@@ -489,7 +622,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Disk, Island::Ai, Island::Apps, Island::Pill, Island::Status, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Disk, Island::Ai, Island::Apps, Island::Pill, Island::Weather, Island::Status, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -552,6 +685,59 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 _ => "Ideas for the garden",
             };
             st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
+        }
+    }
+    // More of them, for the folders of Start.
+    for n in [
+        "Firefox",
+        "Mail",
+        "Chess",
+        "Steam",
+        "Minecraft Launcher",
+        "Solitaire",
+        "Spotify",
+        "VLC media player",
+        "Photos",
+        "Word",
+        "Excel",
+        "PowerPoint",
+        "Visual Studio Code",
+        "Git Bash",
+        "Blender",
+        "Inkscape",
+        "Uninstall Git",
+        "Git Release Notes",
+        "Snipping Tool",
+        "ChatGPT",
+        "Claude",
+    ] {
+        st.apps.push(app(n, n, ""));
+    }
+    st.apps.sort_by_key(|a| a.name.to_lowercase());
+    if let Some(a) = st.apps.iter_mut().find(|a| a.name == "Paint") {
+        (a.target, a.remove) = (r"C:\Tools\paint.exe".into(), Remove::List);
+    }
+    crate::folders::arrange(&mut st);
+    st.programs = os::programs::plain(&st.apps);
+    let runtime = os::apps::App {
+        id: "entry:0Runtime".into(),
+        name: "Visual C++ Runtime".into(),
+        place: r"C:\Runtime".into(),
+        remove: Remove::Entry(Entry { name: "Visual C++ Runtime".into(), ..Default::default() }),
+        ..Default::default()
+    };
+    st.programs.push(os::programs::Program { app: runtime, ..Default::default() });
+    let now = st.today();
+    for (i, p) in st.programs.iter_mut().enumerate() {
+        let i = i as i64;
+        let who = ["Microsoft Corporation", "Mozilla", "Valve Corporation", "Example Software"][i as usize % 4];
+        p.facts.publisher = if matches!(p.app.name.as_str(), "Word" | "Excel" | "PowerPoint" | "Visual C++ Runtime") { "Microsoft Corporation".into() } else { who.into() };
+        p.facts.version = format!("{}.{}.0", 1 + i % 9, i * 7 % 13);
+        p.facts.size = (i % 5 != 3).then_some(((i * 7919 % 9973) * (i * 7919 % 9973) * 300) as u64);
+        p.facts.used = (i % 4 != 2).then(|| now.add(-(i * i / 3)).at(60));
+        p.facts.since = Some(now.add(-40 - i * 11).at(0));
+        if matches!(p.app.name.as_str(), "Word" | "Excel" | "PowerPoint") {
+            (p.part, p.facts.size) = ("Microsoft 365".into(), None);
         }
     }
     st.active = 21;
@@ -674,6 +860,6 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
-    st.towns = vec![];
+    st.towns = None;
     st
 }

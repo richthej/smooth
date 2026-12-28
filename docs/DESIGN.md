@@ -177,8 +177,13 @@ What a screen shows of the bar is one of four things (`Side` in `shell/overlay.r
 of the screen, or nothing. A pure function decides, from whether the bar is unwanted there (a full-screen window, the setting, a window that
 reaches it), whether the pointer called it back, whether something of it is open, and whether the pill has something to say.
 
-- The islands are in three parts (`Zone` in `core/config.rs`): one at each end of the bar and one centred on the screen, which gives way when an
-  outer one needs the room. A pill that comes out alone takes the middle itself, and slides to its place if the rest of the bar follows.
+- The islands are in three parts (`Zone` in `core/config.rs`): one at each end of the bar and one in the middle. The apps are the anchor: their centre is
+  the centre of the screen, whatever else is there (`spread` in `core/layout.rs`). So the longer side decides how much room they get, first the pill
+  shrinks to its smallest form, and then apps go under “…” (`fit` in `core/tasks.rs`): closed pins, then open pins, then the others.
+- A pill with nothing to tell is not there and keeps no room. What drops by then, like the volume, uses what is free beside the apps, or floats above
+  the bar for its few seconds; no app moves for it. Panels that belong to the pill open from the clock instead (`Overlay::stands_for`).
+- Open apps without a pin come after the pins, behind a line. Nothing is ever pinned but by the user. An open app dragged over the line changes
+  sides at once (`drop_app`), so what is seen while dragging is what will be. A pill that comes out alone takes the middle itself, and slides to its place if the rest of the bar follows.
 - With nothing to show, the window is hidden too, so the system can hand the screen to a video or a game directly.
 - The input window keeps a thread of two pixels along the edge. Touching it lights up the place at once, and 30 ms later the bar comes out
   from there. It leaves once the pointer is 80 units away.
@@ -201,12 +206,36 @@ Windows keeps it on its screen otherwise. Everything is posted, never sent, so a
 
 The live picture is moved, not registered again, or it would blink with every step of the mouse.
 
+## Screens and layouts
+
+`core/screens.rs` describes a window by its part of the screen's work area, so it fits a screen of another size or scale; `platform/screens.rs` reads
+and moves them. A move leaves a trail of where each window was and where it ended up. Swapping again, or undoing, puts those that are still there back
+to the exact pixel instead of calculating the way back, or they would creep. A window that cannot be resized keeps its size.
+
+A screen is recognised by its name and place, a window by its app, and by its title only if the app has several. Titles are saved only then. Apps opened for a
+layout get their place when their window appears, for up to 45 seconds. Games and windows that hang are left alone, and those of
+administrators cannot be moved by others, which is said.
+
+While another program has the keyboard, Windows ignores `SetWindowPos` with `HWND_TOP` for a window in the background, without an error, and what arrived
+on the screen of a game stayed behind it. `screens::stack` goes by way of `HWND_TOPMOST` and `HWND_NOTOPMOST` instead, which works for all. Each program
+does that in its own time, so the next window waits for the one before. What was behind a game before a swap goes back behind it on the way back.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and
 passes it on unchanged, so Explorer stays up to date and takes over without a gap when Smooth ends. The layout of those requests is
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
 The parser accepts any bytes without panicking.
+
+## Folders in Start
+
+`core/folders.rs` sorts the apps by words in their names, then by where they are kept, so there are folders without a key and without a network. A
+folder for a single app is none; it goes to the others.
+
+With an API key, Claude Haiku is asked once about all names, and after that only about apps it has not seen. The answer has to follow a schema, and
+what does not add up is left out: an app it forgot, or named twice, is sorted by the words. `folders.json` keeps the answer, so Start never waits for one.
+If Claude is busy or the network is gone, Smooth asks again after 1, 5 and 30 minutes, then not until apps change; a wrong key or an empty account waits for the user.
+The key is encrypted by Windows for this user (`CryptProtectData`), is only read to be sent, and only to `api.anthropic.com`: redirects are not followed.
 
 ## Limits and faces
 
@@ -233,11 +262,16 @@ comes forward instead. A message never puts a window away, as a click on the ico
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
 version, the program the entry shows as its icon, and the folder. A folder that holds several entries proves nothing, and two entries that fit equally
-well are none. Then, and for everything without an entry, the menu leads to *Installed apps* in the settings of Windows.
+well are none. Then the question says that no uninstaller was found, and leads to *All apps*, where it may be known by another name.
 
 Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so Smooth does, and
 names what the entry says: “Git”, not the “Git Bash” that was clicked. As uninstallers copy themselves elsewhere and end at once, the end of the
 process means nothing. An app counts as gone when its entry is, and only then do its pins go.
+
+*All apps* merges what Start has with that list and with the packages (`platform/programs.rs`). Several apps with one entry share its size, which is shown
+once. Where nobody says how large something is, its folder is weighed in the background and kept in `sizes.json`. When something was last used
+comes from what Windows notes when the user starts something, from Steam for its games, and from what Smooth saw in front itself. Nobody
+knows about the rest, which show a dash rather than a guess.
 
 ## Updating
 
@@ -269,7 +303,8 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | | |
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
-| `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
+| `todos.json`, `events.json`, `stash.json`, `screen.json`, `layouts.json` | your data |
+| `sizes.json`, `folders.json` | how large apps are, and how they are sorted; made again when they are gone |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
@@ -283,7 +318,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth --try` starts beside the taskbar and takes no keys.
 - `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+  `month`, `notes`, `start`, `start-folder`, `start-all`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `weather-towns`, `switcher`, `settings-look`, `settings-fonts`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

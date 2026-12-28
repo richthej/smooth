@@ -1,12 +1,16 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
+use crate::app::file;
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
+use smooth_core::programs::{Weight, Weights};
 use smooth_core::removal::Remove;
 use smooth_core::stash::{is_shot, Picture, StashKind};
+use smooth_core::store::{self, OwnEvent, Todo};
+
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -43,17 +47,26 @@ pub enum Msg {
     Icon(String, Option<Pixels>),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
+    Programs(Vec<os::programs::Program>),
+    /// How large folders are.
+    Weighed(Vec<(String, u64)>),
     Apps(Vec<os::apps::App>),
     /// Installed apps changed on this computer.
     AppsChanged,
+    /// The typefaces to choose from.
+    Fonts(Vec<smooth_compose::fonts::Typeface>),
+    /// Which folders they belong in.
+    Sorted(Ask, Result<smooth_core::folders::Answer, smooth_core::folders::Why>),
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
-    Towns(Vec<Town>),
+    Towns(crate::state::Towns),
     Events(Vec<Event>),
+    /// Another program has written the to-dos or the user's own events.
+    Lists(Option<Vec<Todo>>, Option<Vec<OwnEvent>>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -69,6 +82,8 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Windows have been moved between screens.
+    Arranged(crate::arrange::Done),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -100,6 +115,24 @@ impl Link {
         let me = Mutex::new(self.clone());
         Arc::new(move |v| me.lock().unwrap().send(wrap(v)))
     }
+}
+
+/// The widgets on the desktop change the same to-dos and events. `shares` tells them that they may.
+pub fn lists(link: &Link) {
+    use smooth_core::store;
+    let all = ["todos.json", "events.json"].map(crate::app::file);
+    let _ = std::fs::write(crate::app::file("shares"), "The widgets on the desktop use the same to-dos and events as Smooth.\n");
+    let link = Mutex::new(link.clone());
+    let stamp = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let seen = Mutex::new(all.each_ref().map(stamp));
+    smooth_platform::util::watch_dir(smooth_platform::util::data_dir(), move || {
+        let now = all.each_ref().map(stamp);
+        let was = std::mem::replace(&mut *seen.lock().unwrap(), now);
+        let (todos, own) = ((was[0] != now[0]).then(|| store::peek(&all[0])).flatten(), (was[1] != now[1]).then(|| store::peek(&all[1])).flatten());
+        if todos.is_some() || own.is_some() {
+            link.lock().unwrap().send(Msg::Lists(todos, own));
+        }
+    });
 }
 
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
@@ -250,6 +283,52 @@ pub fn apps(link: &Link) {
         }
     });
 }
+/// Everything installed, and what is known about it. `v`: what Start has.
+pub fn programs(link: &Link, v: Vec<os::apps::App>) {
+    let link = link.clone();
+    thread("programs", move || {
+        let mut all = os::programs::list(&v);
+        let known: Weights = store::load(&file("sizes.json"));
+        for p in all.iter_mut().filter(|p| p.facts.size.is_none()) {
+            p.facts.size = known.get(&p.home).map(|w| w.bytes);
+        }
+        link.send(Msg::Programs(all));
+    });
+}
+/// Find out how large those are of which nobody says it. Slow, so what came out is kept.
+pub fn weigh(link: &Link, all: &[os::programs::Program]) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let mut todo: Vec<(String, String)> = all.iter().filter(|p| !p.home.is_empty()).map(|p| (p.home.clone(), p.facts.version.clone())).collect();
+    let said: std::collections::HashSet<String> = all.iter().filter(|p| p.facts.size.is_some()).map(|p| p.home.clone()).collect();
+    if todo.is_empty() || BUSY.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("weigh", move || {
+        os::programs::step_back();
+        let path = file("sizes.json");
+        let mut known: Weights = store::load(&path);
+        let today = Date::of(os::util::local_now()).days();
+        // Those with a size have it from Windows, or from the last time.
+        todo.retain(|(home, version)| known.get(home).map_or(!said.contains(home), |w| w.old(version, today)));
+        todo.sort();
+        todo.dedup_by(|a, b| a.0 == b.0);
+        let (mut found, mut told) = (vec![], Instant::now());
+        for (home, version) in todo {
+            let Some(bytes) = os::programs::weigh(&home) else { continue };
+            known.insert(home.clone(), Weight { bytes, version, day: today });
+            found.push((home, bytes));
+            if told.elapsed().as_millis() > 700 {
+                link.send(Msg::Weighed(std::mem::take(&mut found)));
+                told = Instant::now();
+            }
+        }
+        known.retain(|home, _| std::path::Path::new(home).exists());
+        let _ = store::save(&path, &known);
+        BUSY.store(false, SeqCst);
+        link.send(Msg::Weighed(found));
+    });
+}
 /// Remove an app, and tell when it is gone. An uninstaller asks questions and starts others to do the
 /// work, so what counts is the list of Windows. After ten minutes nobody waits any more.
 pub fn uninstall(link: &Link, a: os::apps::App) {
@@ -288,6 +367,10 @@ pub fn describe(link: &Link, exe: String) {
 pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+}
+pub fn fonts(link: &Link) {
+    let link = link.clone();
+    thread("fonts", move || link.send(Msg::Fonts(smooth_compose::fonts::installed(smooth_core::i18n::tag()))));
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
@@ -328,8 +411,8 @@ pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.
     let lang = smooth_core::i18n::language_code().split('-').next().unwrap_or("en");
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
-    let link = link.clone();
-    thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
+    let (link, asked) = (link.clone(), name.to_string());
+    thread("towns", move || link.send(Msg::Towns(crate::state::Towns { asked, found: os::web::get(&url).ok().map(|j| feeds::towns(&j)) })));
 }
 /// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
 pub fn calendars(link: &Link, urls: Vec<String>) {
@@ -367,6 +450,27 @@ pub fn github(link: &Link, user: &str) {
         if let Ok(t) = os::web::get(&url) {
             link.send(Msg::Github(feeds::contributions(&t)));
         }
+    });
+}
+
+/// A question to Claude Haiku about some apps.
+pub struct Ask {
+    pub turn: u64,
+    pub ids: Vec<String>,
+    pub language: &'static str,
+    /// All of them, from the start.
+    pub all: bool,
+    pub body: String,
+}
+pub fn sort_apps(link: &Link, ask: Ask) {
+    use smooth_core::folders::{self, Why};
+    let link = link.clone();
+    thread("folders", move || {
+        let answer = crate::folders::key().ok_or(Why::Key).and_then(|k| {
+            let (code, text) = os::web::post(folders::URL, &k, &[("anthropic-version", folders::VERSION)], &ask.body).map_err(|_| Why::Offline)?;
+            folders::answer(code, &text, ask.ids.len())
+        });
+        link.send(Msg::Sorted(ask, answer));
     });
 }
 

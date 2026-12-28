@@ -74,8 +74,8 @@ fn overlay_style(ex: WINDOW_EX_STYLE) -> bool {
     click_through(ex) || ex.contains(WS_EX_NOACTIVATE)
 }
 
-/// Would the taskbar show it?
-fn on_taskbar(h: HWND) -> bool {
+/// Would the taskbar show it, if it is on this desktop?
+pub(crate) fn for_taskbar(h: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() {
             return false;
@@ -89,7 +89,7 @@ fn on_taskbar(h: HWND) -> bool {
             return false;
         }
         // Apps may ask the taskbar to leave a window out.
-        if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
+        if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() {
             return false;
         }
         !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
@@ -127,21 +127,39 @@ fn owner_of(h: HWND) -> Owner {
     }
 }
 
+/// All windows, front to back.
+fn every() -> Vec<HWND> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::with_capacity(256);
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
+    }
+    all
+}
+/// Every window there is, front to back, whatever it is for.
+pub fn all() -> Vec<isize> {
+    every().into_iter().map(id).collect()
+}
+/// Whether Windows keeps it from being seen, as on another desktop.
+pub fn hidden(h: isize) -> bool {
+    cloaked(hwnd(h))
+}
+/// The app ids and programs of windows that are open but not to be seen, because they are on another desktop.
+pub fn elsewhere() -> Vec<(String, String)> {
+    let away = every().into_iter().filter(|h| for_taskbar(*h) && cloaked(*h) && !title(id(*h)).is_empty());
+    away.map(owner_of).map(|o| (o.aumid, o.exe)).collect()
+}
+
 impl Lister {
     /// Front to back.
     pub fn list(&self) -> Vec<Win> {
-        unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
-            unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
-            true.into()
-        }
-        let mut all: Vec<HWND> = Vec::with_capacity(256);
-        unsafe {
-            let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
-        }
         let mut owners = self.owners.borrow_mut();
-        let out: Vec<Win> = all
+        let out: Vec<Win> = every()
             .into_iter()
-            .filter(|h| on_taskbar(*h))
+            .filter(|h| for_taskbar(*h) && !cloaked(*h))
             .filter_map(|h| {
                 let t = title(id(h));
                 if t.is_empty() {

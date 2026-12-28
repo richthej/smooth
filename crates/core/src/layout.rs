@@ -16,8 +16,8 @@ pub struct Placed<K> {
 }
 
 /// The left, middle and right part of the bar. The middle one is centred on the screen, and makes way when
-/// one of the others gets that far.
-pub fn spread<K: Copy>(parts: [&[Item<K>]; 3], width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+/// one of the others gets that far. If `anchor` is in it, that one is in the centre and the others beside it.
+pub fn spread<K: Copy + PartialEq>(parts: [&[Item<K>]; 3], anchor: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let mut out = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
     // Lays out one part and says where the next thing could begin.
     let mut lay = |part: &[Item<K>], mut x: f32| {
@@ -31,15 +31,19 @@ pub fn spread<K: Copy>(parts: [&[Item<K>]; 3], width: f32, gap: f32, margin: f32
     let [_, middle, right] = parts.map(|p| p.iter().map(|i| i.w + gap).sum::<f32>());
     let first = lay(parts[0], margin);
     let last = width - margin - right;
-    let next = lay(parts[1], ((width - middle + gap) / 2.0).round().min((last - middle + gap).floor()).max(first));
+    let centred = match parts[1].iter().position(|i| Some(i.kind) == anchor) {
+        Some(n) => (width - parts[1][n].w) / 2.0 - parts[1][..n].iter().map(|i| i.w + gap).sum::<f32>(),
+        None => (width - middle + gap) / 2.0,
+    };
+    let next = lay(parts[1], centred.round().min((last - middle + gap).floor()).max(first));
     lay(parts[2], (last + gap).floor().max(if parts[1].is_empty() { first } else { next }));
     out
 }
 
 /// Which part of the bar a dragged thing belongs to, and how many of the others there come before it. `parts` are those
 /// others. The border between two parts is halfway between them.
-pub fn drop_zone<K: Copy>(parts: [&[Item<K>]; 3], x: f32, width: f32, gap: f32, margin: f32) -> (usize, usize) {
-    let all = spread(parts, width, gap, margin);
+pub fn drop_zone<K: Copy + PartialEq>(parts: [&[Item<K>]; 3], anchor: Option<K>, x: f32, width: f32, gap: f32, margin: f32) -> (usize, usize) {
+    let all = spread(parts, anchor, width, gap, margin);
     let (left, rest) = all.split_at(parts[0].len());
     let (middle, right) = rest.split_at(parts[1].len());
     let begin = |p: &[Placed<K>], none: f32| p.first().map_or(none, |p| p.x);
@@ -104,6 +108,24 @@ pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
     i
 }
 
+/// Where a dragged app belongs, and whether it is a pin there. `apps` are the centres and whether each is pinned,
+/// the pins first; `reach` is from the centre of an app to the line between the two kinds. `open`: only an app with a
+/// window can be among the others. `other`: there are, or were, others without the dragged one.
+pub fn drop_app(apps: &[(f32, bool)], from: usize, x: f32, reach: f32, open: bool, other: bool) -> (usize, bool) {
+    let centres: Vec<f32> = apps.iter().map(|a| a.0).collect();
+    let pins = apps.iter().filter(|a| a.1).count();
+    let to = drop_index(&centres, from, x);
+    if !apps[from].1 {
+        // Beyond the line it is a pin, even if no neighbour has given way yet.
+        return (to, to < pins || pins > 0 && from == pins && x < centres[from] - reach);
+    }
+    if !open {
+        return (to.min(pins - 1), true);
+    }
+    let over = to >= pins || other && to + 1 == pins && x > centres[to] + reach;
+    (to, !over)
+}
+
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from != to && from < v.len() && to < v.len() {
         let x = v.remove(from);
@@ -151,6 +173,21 @@ mod tests {
         assert_eq!(land((800.0, 600.0), (-1.0, 1399.0), work), rect(-800.0, 800.0, 800.0, 600.0));
         assert_eq!(land((2560.0, 1400.0), (-5.0, 900.0), work), work);
     }
+    #[test]
+    fn dragging_over_the_line_pins_and_unpins() {
+        let apps = [(100.0, true), (140.0, true), (190.0, false), (230.0, false)];
+        let at = |from, x| drop_app(&apps, from, x, 25.0, true, true);
+        // Among their own kind.
+        assert_eq!([at(0, 100.0), at(0, 145.0), at(3, 185.0), at(2, 170.0)], [(0, true), (1, true), (2, false), (2, false)]);
+        // Over the line, with and without a neighbour that gives way.
+        assert_eq!([at(1, 166.0), at(1, 200.0), at(2, 164.0), at(3, 120.0)], [(1, false), (2, false), (2, true), (1, true)]);
+        // What is closed would be gone from the bar.
+        assert_eq!(drop_app(&apps, 1, 400.0, 25.0, false, true), (1, true));
+        // The last place of the pins is not beyond a line that is not there, unless it was a moment ago.
+        assert_eq!(drop_app(&apps[..2], 1, 400.0, 25.0, true, false), (1, true));
+        assert_eq!(drop_app(&apps[..2], 1, 400.0, 25.0, true, true), (1, false));
+        assert_eq!(drop_app(&apps[2..], 0, 0.0, 25.0, true, true), (0, false));
+    }
     fn it(k: char, w: f32) -> Item<char> {
         Item { kind: k, w }
     }
@@ -158,43 +195,53 @@ mod tests {
         p.windows(2).all(|w| (w[1].x - w[0].x - w[0].w - 8.0).abs() < 1e-3)
     }
     fn row(items: &[Item<char>], width: f32, gap: f32) -> Vec<Placed<char>> {
-        spread([&[], items, &[]], width, gap, 8.0)
+        spread([&[], items, &[]], None, width, gap, 8.0)
     }
     #[test]
     fn each_part_has_its_place() {
         let (l, m, r) = ([it('m', 160.0), it('c', 140.0)], [it('a', 600.0)], [it('p', 200.0), it('s', 220.0)]);
-        let v = spread([&l, &m, &r], 1920.0, 8.0, 8.0);
+        let v = spread([&l, &m, &r], None, 1920.0, 8.0, 8.0);
         assert_eq!(v.iter().map(|p| p.x).collect::<Vec<_>>(), [8.0, 176.0, 660.0, 1484.0, 1692.0]);
         // The middle stays there whatever is beside it, until it would be covered.
-        assert_eq!(spread([&[], &m, &r], 1920.0, 8.0, 8.0)[0].x, 660.0);
-        let v = spread([&l, &m, &r], 1366.0, 8.0, 8.0);
+        assert_eq!(spread([&[], &m, &r], None, 1920.0, 8.0, 8.0)[0].x, 660.0);
+        let v = spread([&l, &m, &r], None, 1366.0, 8.0, 8.0);
         assert_eq!((v[2].x, v[2].x + v[2].w + 8.0), (324.0, 932.0));
         assert_eq!(v[3].x, 930.0_f32.max(932.0));
-        let v = spread([&l, &[], &r], 1000.0, 8.0, 8.0);
+        let v = spread([&l, &[], &r], None, 1000.0, 8.0, 8.0);
         assert_eq!((v[1].x + v[1].w, v[2].x, v[3].x + v[3].w), (316.0, 564.0, 992.0));
         // Nothing lies on top of anything, however narrow it is.
         for w in [300.0, 700.0, 1000.0, 1300.0, 1340.0] {
-            let v = spread([&l, &m, &r], w, 8.0, 8.0);
+            let v = spread([&l, &m, &r], None, w, 8.0, 8.0);
+            assert!(v.windows(2).all(|p| p[0].x + p[0].w + 8.0 <= p[1].x), "{v:?}");
+        }
+    }
+    #[test]
+    fn the_anchor_is_in_the_centre_whatever_is_beside_it() {
+        let (l, r) = ([it('m', 160.0)], [it('s', 220.0)]);
+        for m in [vec![it('a', 600.0)], vec![it('w', 150.0), it('a', 600.0)], vec![it('a', 600.0), it('p', 200.0)], vec![it('x', 40.0), it('w', 90.0), it('a', 600.0), it('p', 200.0)]] {
+            let v = spread([&l, &m, &r], Some('a'), 1920.0, 8.0, 8.0);
+            let a = v.iter().find(|p| p.kind == 'a').unwrap();
+            assert_eq!(a.x + a.w / 2.0, 960.0, "{v:?}");
             assert!(v.windows(2).all(|p| p[0].x + p[0].w + 8.0 <= p[1].x), "{v:?}");
         }
     }
     #[test]
     fn a_dragged_island_finds_its_part() {
         let (l, m, r) = ([it('m', 160.0), it('c', 140.0)], [it('a', 600.0)], [it('p', 200.0), it('s', 220.0)]);
-        let at = |x: f32| drop_zone([&l, &m, &r], x, 1920.0, 8.0, 8.0);
+        let at = |x: f32| drop_zone([&l, &m, &r], None, x, 1920.0, 8.0, 8.0);
         assert_eq!([at(0.0), at(100.0), at(300.0), at(480.0)], [(0, 0), (0, 1), (0, 2), (0, 2)]);
         assert_eq!([at(500.0), at(900.0), at(1000.0), at(1370.0)], [(1, 0), (1, 0), (1, 1), (1, 1)]);
         assert_eq!([at(1380.0), at(1600.0), at(1919.0)], [(2, 0), (2, 1), (2, 2)]);
         // Also into a part with nothing in it.
-        let at = |x: f32| drop_zone([&[], &m, &[]], x, 1920.0, 8.0, 8.0);
+        let at = |x: f32| drop_zone([&[], &m, &[]], None, x, 1920.0, 8.0, 8.0);
         assert_eq!([at(100.0), at(700.0), at(1800.0)], [(0, 0), (1, 0), (2, 0)]);
-        let at = |x: f32| drop_zone([&l, &[], &r], x, 1920.0, 8.0, 8.0);
+        let at = |x: f32| drop_zone([&l, &[], &r], None, x, 1920.0, 8.0, 8.0);
         assert_eq!([at(100.0), at(960.0), at(1900.0)], [(0, 1), (1, 0), (2, 2)]);
     }
     #[test]
     fn a_panel_moves_only_what_is_in_its_way() {
         let (l, m, r) = ([it('m', 160.0)], [it('a', 600.0)], [it('p', 200.0), it('s', 220.0)]);
-        let v = spread([&l, &m, &r], 1920.0, 8.0, 8.0);
+        let v = spread([&l, &m, &r], None, 1920.0, 8.0, 8.0);
         let p = grow(&v, 'p', 400.0, 1.0, 1920.0, 8.0, 8.0);
         assert_eq!((p[0], p[1], p[2].x + p[2].w, p[3]), (v[0], v[1], v[2].x + v[2].w, v[3]));
         let p = grow(&v, 'p', 700.0, 1.0, 1920.0, 8.0, 8.0);

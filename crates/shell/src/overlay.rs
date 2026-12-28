@@ -206,7 +206,7 @@ impl Overlay {
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
-            ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
+            ctx: Ctx { apps: 0, pill: f32::MAX, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
             scale,
             show,
@@ -331,7 +331,10 @@ impl Overlay {
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
-                p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
+                p.1 = match grown {
+                    Some((Island::Pill, _)) => rect(((self.ctx.w - p.1.w) / 2.0).round(), p.1.y, p.1.w, p.1.h),
+                    _ => layout::lone(st, &sh, &mut self.ctx),
+                };
             }
         }
         if let Some((i, x)) = shown.held {
@@ -403,6 +406,7 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let over = places.iter().find(|i| i.0 == Island::Pill).map(|i| i.1).filter(|r| layout::raised(st, cx.ctx, *r));
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -410,7 +414,7 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if floats(st, w) => layout::popover(st, cx.ctx, p.from, s),
+                w if floats(st, w) => layout::popover(st, cx.ctx, p.from, s, over),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -617,6 +621,10 @@ impl Overlay {
     /// too: the edge is easy to hit, and the pointer is there when it has called the bar. The button for the
     /// desktop has all of its corner.
     fn to_the_edge(&self, st: &State, i: Island, r: Rect) -> Rect {
+        // Below that one there are others.
+        if i == Island::Pill && layout::raised(st, self.ctx, r) {
+            return r;
+        }
         let corner = i == Island::ShowDesktop && r.right() > self.ctx.w - layout::MARGIN - 1.0;
         let r = if corner { rect(r.x, r.y, self.ctx.w - r.x, r.h) } else { r };
         match st.cfg.bar.edge {
@@ -686,6 +694,11 @@ impl Overlay {
     }
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
+    }
+    /// That island, or what a panel of it opens from while it is not there: the pill, and without one the clock,
+    /// which opens the same panel.
+    pub fn stands_for(&self, i: Island) -> Option<&Surface> {
+        [i, Island::Pill, Island::Status].into_iter().find_map(|i| self.surface(Slot::Bar(i)))
     }
 
     /// The pointer is over the apps, at `x` in units of the interface, or no longer there.

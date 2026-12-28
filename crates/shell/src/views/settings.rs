@@ -1,10 +1,13 @@
 //! Settings. Each page is a list of rows; every change applies at once.
 use super::bar::{limit, utc};
 use super::welcome::mark;
+use crate::folders::KEYS;
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::Align;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
+use smooth_core::folders::Why;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
@@ -16,6 +19,10 @@ pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
+/// The height of a typeface in the list.
+const FACE: f32 = 46.0;
+/// The typeface of Windows, as `Shared` uses it.
+const OWN: &str = "Segoe UI Variable Text";
 
 fn page(p: Page) -> (char, &'static str) {
     match p {
@@ -30,6 +37,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
+        Page::Fonts => (g::TEXT, tr("Font")),
     }
 }
 
@@ -45,7 +53,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     nav.cut_top(6.0);
     for x in Page::ALL {
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
-        let on = x == p;
+        let on = x == p.top();
         let (gl, name) = page(x);
         if on {
             ui.out.ring = Some((r, 12.0));
@@ -63,8 +71,19 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    if p != p.top() {
+        ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Settings(p.top())));
+        head.cut_left(8.0);
+    }
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
+    if p == Page::Fonts {
+        ui.field(a.cut_top(40.0), Field::Fonts, tr("Search fonts"), Some(g::SEARCH), 14.0);
+        a.cut_top(10.0);
+        if ui.st.choices().is_empty() && !ui.st.fonts.is_empty() {
+            return ui.empty(a, g::SEARCH, tr("Nothing found"), ui.st.draft(Field::Fonts));
+        }
+    }
     // Measure the page by laying it out without painting.
     let h = {
         let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
@@ -137,13 +156,13 @@ impl List<'_, '_, '_> {
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
-    /// A choice among many, which opens as a menu under the pointer.
-    fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
+    /// A choice among many, which opens as a list of its own.
+    fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, open: What) {
         let w = (widest + 52.0).min((self.a.w - 2.0 * ROW_PAD) * 0.5);
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
         self.ui.p.icon(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
-        self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
+        self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(open)).detail = title.into();
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
@@ -177,12 +196,87 @@ macro_rules! picks {
     };
 }
 
+/// Who sorts the apps of Start, and with whose key.
+fn haiku(l: &mut List) {
+    let h = &l.ui.st.haiku;
+    l.section("Claude Haiku");
+    if h.key {
+        let sorted = || plural(h.sorted.folders.iter().map(|f| f.apps.len() as u64).sum(), "app sorted", "apps sorted");
+        match &h.why {
+            _ if h.busy => drop(l.row(tr("Folders"), tr("Sorting the apps…"), 0.0)),
+            None => l.button(tr("Folders"), &sorted(), tr("Sort again"), Act::SortApps),
+            Some(w) => {
+                let why = match w {
+                    Why::Key => tr("The key is not valid"),
+                    Why::Credit => tr("There is no credit left"),
+                    Why::Busy => tr("Claude is busy right now"),
+                    Why::Offline => tr("No connection to Claude"),
+                    Why::Odd => tr("Claude gave no usable answer"),
+                    Why::Said(s) => s,
+                };
+                l.button(tr("Folders"), why, tr("Try again"), Act::SortApps);
+            }
+        }
+        l.button(tr("API key"), tr("Kept encrypted on this PC"), tr("Remove"), Act::ForgetKey);
+    } else {
+        l.field(tr("API key"), tr("Haiku sorts apps better than the built-in rules"), Field::ClaudeKey, "sk-ant-…");
+        if l.ui.st.draft(Field::ClaudeKey).is_empty() {
+            l.button(tr("Get a key"), "platform.claude.com", tr("Open"), Act::Url(KEYS.into()));
+        } else {
+            l.button(tr("Use this key"), tr("Kept encrypted on this PC"), tr("Save"), Act::Submit(Field::ClaudeKey));
+        }
+    }
+    l.note(tr("Haiku gets the names of the installed apps, now and when something new is installed. Anthropic charges it to the key, usually less than a cent."));
+}
+
+/// What is said when the typeface of the settings is not there.
+fn missing(l: &List) -> Option<String> {
+    let name = &l.ui.st.cfg.look.font;
+    (!name.is_empty() && !l.ui.p.shared().has_family(name)).then(|| tr("“{}” is not installed").replace("{}", name))
+}
+
+/// The typefaces, each written in itself. A click shows at once what everything looks like in it.
+fn fonts(l: &mut List) {
+    let st = l.ui.st;
+    let c = l.ui.c;
+    let missing = missing(l);
+    let used = if missing.is_some() { "" } else { st.cfg.look.font.as_str() };
+    if let Some(s) = missing.filter(|_| st.draft(Field::Fonts).trim().is_empty()) {
+        l.note(&s);
+    }
+    let marked = st.marked().map(|t| t.name);
+    for t in st.choices() {
+        let r = l.a.cut_top(FACE).inset(0.0, 1.5);
+        if l.dry {
+            continue;
+        }
+        let on = t.name == used;
+        if marked.as_ref() == Some(&t.name) {
+            l.ui.out.ring = Some((r, 12.0));
+        }
+        let family = if t.name.is_empty() { OWN } else { &t.name };
+        let name = t.name.clone();
+        l.ui.spot(r, &t.label, 12.0, Act::Set(Rc::new(move |c| c.look.font = name.clone()))).role = Role::Radio(on);
+        let mut q = r.inset(14.0, 0.0);
+        let mark = q.cut_right(18.0);
+        if on {
+            l.ui.p.icon(g::CHECK, mark, 14.0, c.accent);
+        }
+        q.cut_right(14.0);
+        // Figures too: the clock is what is looked at most.
+        l.ui.p.sample(family, "12:45", q.cut_right(70.0), Ui::style(16.0, 400, c.dim, Align::Right));
+        q.cut_right(14.0);
+        l.ui.p.sample(family, &t.label, q, Ui::style(16.0, 400, c.text, Align::Left));
+    }
+}
+
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
         Island::Tray => tr("Tray icons"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
+        Island::Weather => tr("Weather"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -192,6 +286,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Screens => tr("Swap screens"),
     }
 }
 
@@ -199,12 +294,13 @@ fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     match p {
+        Page::Fonts => fonts(l),
         Page::General => {
             l.section(tr("Basics"));
             let all = smooth_core::i18n::locales();
             let label = smooth_core::i18n::find(&cfg.general.language).map_or(tr("Auto"), |l| l.name());
             let widest = all.iter().map(|l| l.name()).chain([tr("Auto")]).map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
-            l.select(tr("Language"), "", label, widest, Menu::Language);
+            l.select(tr("Language"), "", label, widest, What::Menu(Menu::Language));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
@@ -227,7 +323,11 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
-            l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            let missing = missing(l);
+            let font = st.fonts.iter().find(|t| t.name == cfg.look.font).map_or(cfg.look.font.as_str(), |t| &t.label);
+            let font = if font.is_empty() || missing.is_some() { tr("Like Windows") } else { font };
+            let w = l.ui.p.measure(font, 13.0, 600) + 18.0;
+            l.select(tr("Font"), missing.as_deref().unwrap_or(""), font, w, What::Settings(Page::Fonts));
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
@@ -264,13 +364,12 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.switch(i))));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
-            l.toggle(tr("Keep opened apps on the bar"), tr("Unpin an app and it stays off"), cfg.bar.auto_pin, |c| c.bar.auto_pin ^= true);
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
@@ -309,6 +408,12 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            if cfg.search.all_apps {
+                l.toggle(tr("Sort apps into folders"), tr("By what they are for"), cfg.search.folders, |c| c.search.folders ^= true);
+            }
+            if st.foldered() {
+                haiku(l);
+            }
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }
@@ -356,6 +461,8 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Win + Ctrl + V", tr("Sound")),
+                ("Win + Alt + S", tr("Swap this screen with the main one")),
+                ("Win + Alt + 1…9", tr("Bring back a saved layout")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
@@ -435,7 +542,10 @@ fn rows(l: &mut List, p: Page) {
                 Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
                 None => {
                     l.field(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), Field::Town, tr("Search for a town"));
-                    for t in st.towns.iter().take(6) {
+                    if let Some(why) = st.towns.as_ref().and_then(Towns::trouble) {
+                        l.note(why);
+                    }
+                    for t in st.towns.iter().flat_map(Towns::list) {
                         l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
                     }
                 }
@@ -465,6 +575,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("Once there is an API key for it, the names of installed apps go to Anthropic, where Claude Haiku sorts them into folders for Start."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {

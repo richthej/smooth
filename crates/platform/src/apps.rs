@@ -2,6 +2,7 @@
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
+use smooth_core::programs::{day, Facts};
 use smooth_core::removal::{self, Entries, Entry, Remove};
 use smooth_core::tasks::Shortcut;
 use std::path::{Path, PathBuf};
@@ -91,7 +92,7 @@ pub fn installed() -> Vec<App> {
         let t = a.target.to_lowercase();
         !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
     });
-    let entries = Entries::new(entries());
+    let entries = Entries::new(lines().into_iter().filter(|l| !l.fixed).map(|l| l.entry).collect());
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
     for a in v.iter_mut().filter(|a| !a.id.contains('!')) {
         // What only starts a part of Windows can still have been installed.
@@ -103,9 +104,40 @@ pub fn installed() -> Vec<App> {
             _ => Remove::No,
         };
     }
+    with_neighbours(&mut v);
+    for a in v.iter_mut().filter(|a| a.remove == Remove::List) {
+        if let Some(e) = beside(&a.name, &a.target) {
+            a.remove = Remove::Entry(e);
+        }
+    }
     v
 }
-fn removable(full: String) -> Remove {
+/// The start of the key of an entry that is only the uninstaller next to a program.
+const FILE: &str = "file:";
+/// Some have an uninstaller in their folder and never told Windows about it.
+fn beside(name: &str, target: &str) -> Option<Entry> {
+    let dir = target.rsplit_once('\\').map(|t| t.0).filter(|d| !removal::common(d))?;
+    let mut found = ["uninstall.exe", "uninstaller.exe", "uninst.exe", "unins000.exe"].iter().map(|n| format!("{dir}\\{n}")).filter(|f| std::path::Path::new(f).is_file());
+    let command = found.next().filter(|f| !f.eq_ignore_ascii_case(target))?;
+    // More than one: whose is which?
+    if found.next().is_some() {
+        return None;
+    }
+    Some(Entry { key: format!("{FILE}{target}"), name: name.into(), place: dir.into(), icon: target.into(), command: format!("\"{command}\"") })
+}
+/// What lies next to a program came with it: IDLE goes with its Python.
+fn with_neighbours(v: &mut [App]) {
+    let folder = |a: &App| a.target.rsplit_once('\\').map(|t| t.0.to_lowercase()).filter(|f| !removal::common(f));
+    let known: Vec<(String, Entry)> = v.iter().filter_map(|a| if let Remove::Entry(e) = &a.remove { Some((folder(a)?, e.clone())) } else { None }).collect();
+    for a in v.iter_mut().filter(|a| a.remove == Remove::List) {
+        let Some(f) = folder(a) else { continue };
+        let mut of = known.iter().filter(|k| k.0 == f).map(|k| &k.1);
+        if let Some(e) = of.next().filter(|e| of.all(|o| o.key == e.key)) {
+            a.remove = Remove::Entry(e.clone());
+        }
+    }
+}
+pub(crate) fn removable(full: String) -> Remove {
     // Windows says no to these, although they come from the Store.
     let needed = ["Microsoft.SecHealthUI_", "Microsoft.DesktopAppInstaller_"].iter().any(|n| full.starts_with(n));
     let mut from = PackageOrigin::default();
@@ -122,8 +154,15 @@ const LISTS: [(HKEY, &str); 3] = [
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
 ];
-/// What "Installed apps" in the settings of Windows lists, except packages.
-fn entries() -> Vec<Entry> {
+/// One line of what "Installed apps" in the settings of Windows lists.
+pub(crate) struct Line {
+    pub entry: Entry,
+    pub facts: Facts,
+    /// Windows does not let go of it.
+    pub fixed: bool,
+}
+/// All of them, except packages.
+pub(crate) fn lines() -> Vec<Line> {
     let mut out = vec![];
     for (n, (root, list)) in LISTS.into_iter().enumerate() {
         for k in reg_keys(root, list) {
@@ -131,22 +170,31 @@ fn entries() -> Vec<Entry> {
             let text = |v| reg_text(root, &at, v).unwrap_or_default();
             let on = |v| reg_u32(root, &at, v) == Some(1);
             let name = text("DisplayName");
-            if name.is_empty() || on("SystemComponent") || on("NoRemove") || !text("ParentKeyName").is_empty() {
+            if name.is_empty() || on("SystemComponent") || !text("ParentKeyName").is_empty() {
                 continue;
             }
             let mut command = removal::msi(&text("UninstallString"));
             if command.is_empty() && on("WindowsInstaller") {
                 command = format!("MsiExec.exe /X{k}");
             }
-            if !command.is_empty() {
-                out.push(Entry { key: format!("{n}{k}"), name, place: text("InstallLocation"), icon: text("DisplayIcon"), command });
-            }
+            let fixed = on("NoRemove") || command.is_empty();
+            let facts = Facts {
+                publisher: text("Publisher").trim().into(),
+                version: text("DisplayVersion").trim().into(),
+                size: reg_u32(root, &at, "EstimatedSize").filter(|n| *n > 0).map(|n| n as u64 * 1024),
+                since: day(&text("InstallDate")),
+                used: None,
+            };
+            out.push(Line { entry: Entry { key: format!("{n}{k}"), name, place: text("InstallLocation"), icon: text("DisplayIcon"), command }, facts, fixed });
         }
     }
     out
 }
 /// Whether an entry is still in the list.
 pub fn listed(e: &Entry) -> bool {
+    if let Some(target) = e.key.strip_prefix(FILE) {
+        return Path::new(target).exists();
+    }
     let list = e.key.get(..1).and_then(|n| LISTS.get(n.parse::<usize>().ok()?));
     list.is_some_and(|(root, list)| reg_text(*root, &format!("{list}\\{}", &e.key[1..]), "DisplayName").is_some())
 }
@@ -176,8 +224,8 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
     }
 }
 
-const STEAM: &str = "steam://rungameid/";
-fn steam_libs() -> Vec<PathBuf> {
+pub(crate) const STEAM: &str = "steam://rungameid/";
+pub(crate) fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
     let mut libs = vec![PathBuf::from(&root)];
@@ -440,7 +488,8 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
     }
     out
 }
-fn link_target(lnk: &str) -> Option<String> {
+/// Where a shortcut leads.
+pub fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
@@ -510,7 +559,7 @@ impl Drop for Source {
     }
 }
 
-fn known_dir(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
 fn steam_dirs() -> Vec<PathBuf> {
@@ -564,6 +613,24 @@ mod tests {
         let cmd = format!("{}\\system32\\cmd.exe", std::env::var("SystemRoot").unwrap());
         let v = own_targets(vec![(a("Build prompt", &cmd), true), (a("Mail", r"C:\B\brave.exe"), true), (a("Brave", r"C:\B\brave.exe"), false), (a("Discord", r"C:\D\Update.exe"), true)]);
         assert_eq!(v.iter().map(|a| a.target.is_empty()).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+    #[test]
+    fn neighbours_go_together() {
+        let a = |n: &str, t: &str, remove| App { id: n.into(), name: n.into(), target: t.into(), remove, ..Default::default() };
+        let e = |k: &str| Remove::Entry(Entry { key: k.into(), ..Default::default() });
+        let mut v = [
+            a("Python", r"C:\Py\3\python.exe", e("py")),
+            a("IDLE", r"c:\py\3\pythonw.exe", Remove::List),
+            a("Other", r"C:\Py\4\python.exe", Remove::List),
+            // Two that share a folder leave open whose the third one is.
+            a("One", r"D:\My tools\1.exe", e("1")),
+            a("Two", r"D:\My tools\2.exe", e("2")),
+            a("Three", r"D:\My tools\3.exe", Remove::List),
+            a("Mail", r"C:\Program Files\mail.exe", e("m")),
+            a("Post", r"C:\Program Files\post.exe", Remove::List),
+        ];
+        with_neighbours(&mut v);
+        assert_eq!([1, 2, 5, 7].map(|i| v[i].remove.clone()), [e("py"), Remove::List, Remove::List, Remove::List]);
     }
     #[test]
     fn programs_with_and_without_an_icon() {

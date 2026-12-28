@@ -25,6 +25,7 @@ const NONE: char = '\0';
 pub fn question(st: &State, id: &str) -> String {
     let name = match st.app(id).map(|a| &a.remove) {
         Some(Remove::Entry(e)) => removal::title(&st.app_name(id), e),
+        Some(Remove::List) => return tr("No uninstaller found for {}").replace("{}", &st.app_name(id)),
         _ => st.app_name(id),
     };
     tr("Uninstall {}?").replace("{}", &name)
@@ -68,12 +69,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
-            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
+            let mut v = vec![];
+            if !st.no_start(id) {
+                v.push(i(g::WINDOW, tr("Open"), Act::Launch(id.clone())));
+            }
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
-            v.push(None);
+            if !pins.is_empty() {
+                v.push(None);
+            }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             if !gone.is_empty() {
-                v.push(None);
+                v.extend((!v.is_empty()).then_some(None));
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
             }
             v
@@ -81,11 +87,41 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            // Windows does not know how either, so its settings would be no help.
+            if st.app(id).is_some_and(|a| a.remove == Remove::List) {
+                let mut v = vec![Some(first), None];
+                v.extend(search::place(st, id).map(|(glyph, label, act)| i(glyph, label, act)));
+                v.push(i(g::SEARCH, tr("Look among all apps"), Act::Among(removal::word(&st.app_name(id)))));
+                return v;
+            }
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
+        Menu::Screen(id) => {
+            let label = |d: &smooth_platform::screens::Screen| match d.primary {
+                true => tr("Swap with the main screen").to_string(),
+                false => tr("Swap with {}").replace("{}", &super::screens::name(st, d)),
+            };
+            let mut v: Vec<_> = st.desk.iter().filter(|d| d.id != *id).map(|d| i(super::screens::arrows(st, *id, d.id).0, &label(d), Act::Swap(*id, d.id))).collect();
+            v.push(i(g::WINDOW, tr("Bring all windows here"), Act::Gather(*id)));
+            if st.can_undo {
+                v.push(i(g::UNDO, tr("Put the windows back"), Act::PutBack));
+            }
+            v.push(None);
+            v.extend(st.layouts.iter().enumerate().map(|(n, l)| i(g::LAYOUT, &l.name, Act::UseLayout(n))));
+            v.push(i(g::SCREEN, tr("Screens and layouts"), Act::Open(crate::arrange::PANEL)));
+            v.push(i(g::SETTINGS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))));
+            v
+        }
+        Menu::Layout(n) => vec![
+            i(g::WINDOW, tr("Open"), Act::UseLayout(*n)),
+            i(g::EDIT, tr("Rename"), Act::NameLayout(*n)),
+            i(g::REFRESH, tr("Save the windows as they are now"), Act::RefreshLayout(*n)),
+            None,
+            bad(g::DELETE, tr("Delete"), Act::DropLayout(*n)),
+        ],
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {

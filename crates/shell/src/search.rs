@@ -58,6 +58,9 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
 }
 /// What else can be done with an app: to run it, to have it at hand, to be rid of it.
 pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
+    if st.no_start(id) {
+        return [place(st, id).into_iter().collect(), vec![], gone(st, id).into_iter().collect()];
+    }
     let mut run = vec![];
     if !id.starts_with("steam:") {
         run.push((g::SHIELD, tr("Run as administrator"), Act::Admin(id.into())));
@@ -71,14 +74,17 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     let bar = st.pins().iter().any(|p| p == id);
     v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
-    let gone = match st.app(id).map_or(&Remove::No, |a| &a.remove) {
-        Remove::No => vec![],
-        // Steam asks by itself, and the list of Windows has a button of its own.
-        Remove::Steam(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Uninstall(id.into()))],
-        Remove::List => vec![(g::DELETE, tr("Uninstall…"), Act::Url("ms-settings:appsfeatures".into()))],
-        Remove::Package(_) | Remove::Entry(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Open(What::Menu(Menu::Uninstall(id.into()))))],
+    [run, v, gone(st, id).into_iter().collect()]
+}
+/// How to be rid of an app.
+pub fn gone(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
+    let act = match &st.app(id)?.remove {
+        Remove::No => return None,
+        // Steam asks by itself.
+        Remove::Steam(_) => Act::Uninstall(id.into()),
+        Remove::List | Remove::Package(_) | Remove::Entry(_) => Act::Open(What::Menu(Menu::Uninstall(id.into()))),
     };
-    [run, v, gone]
+    Some((g::DELETE, tr("Uninstall…"), act))
 }
 /// After something was pinned or unpinned, with the results still on the screen.
 pub fn pins_changed(st: &mut State) {
@@ -119,7 +125,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands: [(&'static str, char, Act); 14] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -133,13 +139,16 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
+        ("Screens and layouts", g::SCREEN, Act::Open(crate::arrange::PANEL)),
     ];
     for (name, glyph, act) in commands {
-        if name == "Weather" && st.weather.is_none() {
-            continue;
-        }
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
+        }
+    }
+    for (i, l) in st.layouts.iter().enumerate() {
+        if let Some(s) = search::score(q, &l.name) {
+            v.push(hit(&l.name, tr("Layouts"), IconRef::Glyph(g::LAYOUT), tr("Command"), Act::UseLayout(i), s - 10));
         }
     }
     for (name, url, glyph) in PAGES {

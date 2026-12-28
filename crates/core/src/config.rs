@@ -99,6 +99,7 @@ pub enum Island {
     Status,
     Pill,
     Apps,
+    Weather,
     Memory,
     Cpu,
     Disk,
@@ -109,6 +110,8 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    /// Swaps what is on this screen and on the main one; there it opens the map of all screens.
+    Screens,
 }
 
 impl Island {
@@ -116,6 +119,7 @@ impl Island {
         Island::Status,
         Island::Pill,
         Island::Apps,
+        Island::Weather,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -126,6 +130,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Screens,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -135,7 +140,7 @@ impl Island {
     fn zone(self) -> Zone {
         match self {
             Island::Apps => Zone::Middle,
-            Island::Pill | Island::Status | Island::Tray | Island::ShowDesktop => Zone::Right,
+            Island::Pill | Island::Weather | Island::Status | Island::Tray | Island::ShowDesktop => Zone::Right,
             _ => Zone::Left,
         }
     }
@@ -154,6 +159,14 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub layouts: Layouts,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layouts {
+    /// A layout also opens the apps of it that are closed.
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,6 +198,7 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// Name of an installed typeface; empty for the one of Windows.
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
@@ -198,6 +212,8 @@ pub struct Bar {
     pub edge: Edge,
     /// The islands that are on, in the order they have within their part of the bar.
     pub order: Vec<Island>,
+    /// Written by every version that knows the island for screens.
+    pub screens: bool,
     /// Those that were moved to another part than their usual one.
     pub zones: BTreeMap<Island, Zone>,
     pub all_screens: bool,
@@ -216,10 +232,6 @@ pub struct Bar {
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
-    /// Pin apps when they open.
-    pub auto_pin: bool,
-    /// Apps that were taken off the bar by hand, so opening them does not bring them back.
-    pub unpinned: Vec<String>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
@@ -250,6 +262,15 @@ impl Bar {
     pub fn in_zone(&self, z: Zone) -> impl Iterator<Item = Island> + '_ {
         self.order.iter().copied().filter(move |i| self.zone(*i) == z)
     }
+    /// Put an island on the bar, or take it off.
+    pub fn switch(&mut self, i: Island) {
+        if self.order.contains(&i) {
+            return self.order.retain(|o| *o != i);
+        }
+        // Beside the clock, which keeps its corner.
+        let clock = self.order.iter().position(|o| *o == Island::Status).filter(|_| matches!(i, Island::Weather | Island::Screens));
+        self.order.insert(clock.unwrap_or(self.order.len()), i);
+    }
     /// Move an island to a part of the bar, in front of another one there or to its end.
     pub fn put(&mut self, i: Island, z: Zone, before: Option<Island>) {
         self.order.retain(|o| *o != i);
@@ -262,7 +283,6 @@ impl Bar {
         }
     }
     pub fn pin(&mut self, mut pins: Vec<String>, id: String) {
-        self.unpinned.retain(|u| *u != id);
         if !pins.contains(&id) {
             pins.push(id);
         }
@@ -271,9 +291,6 @@ impl Bar {
     pub fn unpin(&mut self, mut pins: Vec<String>, id: String) {
         pins.retain(|p| *p != id);
         self.pins = Some(pins);
-        if !self.unpinned.contains(&id) {
-            self.unpinned.push(id);
-        }
     }
 }
 
@@ -309,6 +326,13 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Those apps in folders, by what they are for.
+    pub folders: bool,
+    /// How the list of everything installed is sorted, and whether the other way round.
+    pub order: crate::programs::Order,
+    pub back: bool,
+    /// One line for each of them, with all there is to know.
+    pub details: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -395,7 +419,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Ai, Apps, Pill, Status],
+            order: vec![Disk, Memory, Cpu, Ai, Apps, Pill, Weather, Screens, Status],
+            screens: true,
             zones: BTreeMap::new(),
             all_screens: true,
             apps_on: AppsOn::Everywhere,
@@ -408,8 +433,6 @@ impl Default for Bar {
             labels: true,
             disk: DiskShows::Free,
             pins: None,
-            auto_pin: true,
-            unpinned: vec![],
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
@@ -429,7 +452,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, folders: true, order: Default::default(), back: false, details: false }
     }
 }
 impl Default for Alerts {
@@ -493,8 +516,14 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            layouts: section(&t, "layouts"),
         };
         c.repair();
+        // An arrangement from before there was this island gets it once. Whoever takes it off again keeps it off.
+        let bar = t.get("bar").and_then(|b| b.as_table());
+        if bar.is_some_and(|b| b.contains_key("order") && !b.contains_key("screens")) && !c.bar.order.contains(&Island::Screens) {
+            c.bar.switch(Island::Screens);
+        }
         if t.get("bar").and_then(|b| b.as_table()).is_some_and(|b| b.contains_key("order") && !b.contains_key("zones")) {
             // Arranged when the bar was a single row, where everything made way for a panel. Now the apps stay in the middle,
             // and the clock goes to the end, where Windows has it.
@@ -559,6 +588,30 @@ mod tests {
     }
 
     #[test]
+    fn the_weather_goes_beside_the_clock() {
+        let mut b = Config::parse("[bar]\nscreens = true\norder = [\"memory\", \"apps\", \"pill\", \"status\"]").bar;
+        b.switch(Island::Weather);
+        b.switch(Island::Disk);
+        assert_eq!(b.order, [Island::Memory, Island::Apps, Island::Pill, Island::Weather, Island::Status, Island::Disk]);
+        assert_eq!(b.zone(Island::Weather), Zone::Right);
+        b.switch(Island::Weather);
+        assert!(!b.order.contains(&Island::Weather));
+    }
+
+    #[test]
+    fn the_button_for_screens_comes_once() {
+        // Arranged before it existed.
+        let mut c = Config::parse("[bar]\norder = [\"apps\", \"pill\", \"status\"]");
+        assert_eq!(c.bar.order, [Island::Apps, Island::Pill, Island::Screens, Island::Status]);
+        // Taken off, it stays off.
+        c.bar.switch(Island::Screens);
+        let mut c = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(c.bar.order, [Island::Apps, Island::Pill, Island::Status]);
+        c.bar.switch(Island::Screens);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
@@ -575,7 +628,7 @@ mod tests {
     fn islands_move_between_the_parts_of_the_bar() {
         use Island::*;
         // From before there were parts: everything finds its own, with the clock at the end.
-        let mut c = Config::parse("[bar]\norder = [\"memory\", \"show-desktop\", \"status\", \"pill\", \"apps\", \"disk\"]");
+        let mut c = Config::parse("[bar]\nscreens = true\norder = [\"memory\", \"show-desktop\", \"status\", \"pill\", \"apps\", \"disk\"]");
         let parts = |c: &Config| Bar::ZONES.map(|z| c.bar.in_zone(z).collect::<Vec<_>>());
         assert_eq!(parts(&c), [vec![Memory, Disk], vec![Apps], vec![Pill, Status, ShowDesktop]]);
         c.bar.floating_panels = false;
@@ -593,18 +646,20 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
-    fn unpinning_is_remembered_until_the_next_pin() {
+    fn pins_are_added_and_taken_off() {
         let mut b = Bar::default();
         b.pin(vec!["a".into()], "b".into());
+        b.pin(b.pins.clone().unwrap(), "b".into());
+        assert_eq!(b.pins.clone().unwrap(), ["a", "b"]);
         b.unpin(b.pins.clone().unwrap(), "a".into());
-        assert_eq!((b.pins.clone().unwrap(), b.unpinned.clone()), (vec!["b".to_string()], vec!["a".to_string()]));
-        b.pin(b.pins.clone().unwrap(), "a".into());
-        assert_eq!((b.pins.unwrap().len(), b.unpinned.len()), (2, 0));
+        assert_eq!(b.pins.unwrap(), ["b"]);
+        // Versions before kept a list of what not to pin.
+        assert_eq!(Config::parse("[bar]\nauto_pin = true\nunpinned = [\"x\"]\npins = [\"a\"]\n").bar.pins.unwrap(), ["a"]);
     }
 
     #[test]
     fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
-        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]\nzones = {}");
+        let mut c = Config::parse("[bar]\nscreens = true\norder = [\"status\", \"pill\", \"apps\"]\nzones = {}");
         assert!(c.bar.tray_pins.is_empty() && !c.bar.order.contains(&Island::Tray));
         c.bar.toggle_tray_pin("app:chat:1");
         c.bar.toggle_tray_pin("guid:2222");

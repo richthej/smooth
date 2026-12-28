@@ -63,6 +63,18 @@ pub fn to_local(utc: i64) -> i64 {
 pub fn local_now() -> i64 {
     to_local(now())
 }
+/// A day in few characters, the way Windows is set to write it.
+pub fn short_date(d: smooth_core::date::Date) -> String {
+    use windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE};
+    let day = SYSTEMTIME { wYear: d.y as u16, wMonth: d.m as u16, wDay: d.d as u16, ..Default::default() };
+    let mut b = [0u16; 80];
+    let n = unsafe { GetDateFormatEx(None, DATE_SHORTDATE, Some(&day), None, Some(&mut b), None) };
+    if n > 0 {
+        text(&b)
+    } else {
+        d.key()
+    }
+}
 
 pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);
@@ -90,6 +102,29 @@ pub fn reg_keys(root: HKEY, path: &str) -> Vec<String> {
             while RegEnumKeyExW(k, out.len() as u32, Some(PWSTR(b.as_mut_ptr())), &mut n, None, None, None, None).is_ok() {
                 out.push(String::from_utf16_lossy(&b[..n as usize]));
                 n = 256;
+            }
+            let _ = RegCloseKey(k);
+        }
+    }
+    out
+}
+/// All values of a key, by name.
+pub fn reg_values(root: HKEY, path: &str) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut k).is_ok() {
+            let (mut longest, mut largest) = (0, 0);
+            let _ = RegQueryInfoKeyW(k, None, None, None, None, None, None, None, Some(&mut longest), Some(&mut largest), None, None);
+            let (mut name, mut data) = (vec![0u16; longest as usize + 1], vec![0u8; largest as usize]);
+            for i in 0.. {
+                let (mut n, mut d) = (name.len() as u32, data.len() as u32);
+                match RegEnumValueW(k, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, Some(data.as_mut_ptr()), Some(&mut d)) {
+                    ERROR_SUCCESS => out.push((String::from_utf16_lossy(&name[..n as usize]), data[..d as usize].to_vec())),
+                    // Has just become longer than it was.
+                    ERROR_MORE_DATA => {}
+                    _ => break,
+                }
             }
             let _ = RegCloseKey(k);
         }
@@ -286,6 +321,22 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Say so whenever a file in a folder is written, made or deleted. Several at once count as one.
+pub fn watch_dir(dir: std::path::PathBuf, tell: impl Fn() + Send + 'static) {
+    use windows::Win32::Storage::FileSystem::*;
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    thread("watch", move || unsafe {
+        let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) else { return };
+        while WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0 {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            if FindNextChangeNotification(h).is_err() {
+                break;
+            }
+            tell();
+        }
+    });
+}
+
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -302,6 +353,31 @@ pub fn sha256(b: &[u8]) -> String {
     let mut sum = [0u8; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+}
+/// Encrypt something so that only this user on this computer can read it again.
+pub fn seal(b: &[u8]) -> Result<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    crypt(b, |from, to| unsafe { CryptProtectData(from, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, to) })
+}
+/// The other way round. An error if it was not sealed here, or not by this user.
+pub fn unseal(b: &[u8]) -> Result<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    crypt(b, |from, to| unsafe { CryptUnprotectData(from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, to) })
+}
+fn crypt(
+    b: &[u8],
+    f: impl FnOnce(*const windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB, *mut windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Result<()>,
+) -> Result<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB;
+    let from = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as _ };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    f(&from, &mut to)?;
+    // SAFETY: on success this is a block of that size, and ours to free.
+    unsafe {
+        let out = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(to.pbData as _)));
+        Ok(out)
+    }
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -396,5 +472,15 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn what_is_sealed_can_be_opened_again() {
+        let secret = b"a secret that nobody else may read";
+        let shut = super::seal(secret).unwrap();
+        assert!(!shut.windows(8).any(|w| secret.windows(8).any(|s| s == w)));
+        assert_eq!(super::unseal(&shut).unwrap(), secret);
+        let mut broken = shut.clone();
+        *broken.last_mut().unwrap() ^= 1;
+        assert!(super::unseal(&broken).is_err() && super::unseal(b"no").is_err() && super::unseal(b"").is_err());
     }
 }

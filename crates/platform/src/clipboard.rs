@@ -136,12 +136,15 @@ fn read_open() -> Option<Clip> {
 
 /// Paths carried by a drag or a file copy; none if there are too many.
 pub fn dropped(d: HDROP) -> Vec<String> {
+    if unsafe { DragQueryFileW(d, u32::MAX, None) } > MOST_FILES {
+        return vec![];
+    }
+    all_dropped(d)
+}
+/// The same, however many there are.
+pub fn all_dropped(d: HDROP) -> Vec<String> {
     unsafe {
-        let n = DragQueryFileW(d, u32::MAX, None);
-        if n > MOST_FILES {
-            return vec![];
-        }
-        (0..n)
+        (0..DragQueryFileW(d, u32::MAX, None))
             .map(|i| {
                 let mut b = vec![0u16; DragQueryFileW(d, i, None) as usize + 1];
                 DragQueryFileW(d, i, Some(&mut b));
@@ -199,6 +202,38 @@ fn as_dib(p: &Pixels) -> Vec<u8> {
         }));
     }
     b
+}
+/// How Explorer says whether files are to be copied or moved.
+const EFFECT: PCWSTR = w!("Preferred DropEffect");
+/// Copy or cut files, for this program and for all others.
+pub fn write_files(owner: isize, files: &[String], cut: bool) -> bool {
+    write(owner, &Clip::Files(files.to_vec()))
+        && unsafe {
+            let Some(_open) = Open::new(owner) else { return false };
+            // DROPEFFECT_MOVE, or DROPEFFECT_COPY and DROPEFFECT_LINK.
+            put(RegisterClipboardFormatW(EFFECT), &if cut { 2u32 } else { 5u32 }.to_le_bytes())
+        }
+}
+/// The files that were copied or cut, and whether they were cut.
+pub fn read_files(owner: isize) -> Option<(Vec<String>, bool)> {
+    unsafe {
+        let _open = Open::new(owner)?;
+        let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+        let files = all_dropped(HDROP(h.0));
+        let cut = bytes(RegisterClipboardFormatW(EFFECT)).is_some_and(|b| b.first().is_some_and(|b| b & 2 != 0 && b & 1 == 0));
+        (!files.is_empty()).then_some((files, cut))
+    }
+}
+/// Are there files to paste?
+pub fn has_files() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() }
+}
+pub fn clear(owner: isize) {
+    if let Some(_open) = Open::new(owner) {
+        unsafe {
+            let _ = EmptyClipboard();
+        }
+    }
 }
 fn put(format: u32, data: &[u8]) -> bool {
     unsafe {

@@ -3,7 +3,9 @@ pub mod bar;
 pub mod clips;
 pub mod home;
 pub mod menu;
+pub mod programs;
 pub mod quick;
+pub mod screens;
 pub mod settings;
 pub mod start;
 pub mod switcher;
@@ -42,6 +44,8 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
+    /// Screens, the windows on them and the layouts.
+    pub const DESK: u32 = 1 << 25;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -63,6 +67,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
+        What::Widget(smooth_core::config::Island::Screens) => tr("Screens").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
@@ -76,7 +81,10 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Tray) => TRAY | ICONS,
+        What::Island(I::Weather) => WEATHER,
         What::Island(I::ShowDesktop) => 0,
+        What::Island(I::Screens) => DESK,
+        What::Widget(I::Screens) => DESK | APPS | ICONS | EDIT | VIEW,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
@@ -93,7 +101,7 @@ pub fn topics(w: &What) -> u32 {
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
-        What::Weather => WEATHER,
+        What::Weather => WEATHER | EDIT | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
@@ -146,9 +154,15 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Start => {
+            // The list of everything has a head of its own.
+            let s = &st.cfg.search;
+            let all = st.shelf == Some(Shelf::All);
+            (format!("start{}{all}", !all && !st.draft(Field::Search).is_empty()), if all { format!("{:?}{}{}", s.order, s.back, s.details) } else { format!("{:?}", st.shelf) })
+        }
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Weather => (format!("weather{}{}", st.cfg.weather.town.is_some(), st.weather.is_some()), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -256,5 +270,16 @@ mod tests {
         assert_eq!(change(&key(&st, &What::Quick(Quick::Main)), &key(&st, &What::Quick(Quick::Wifi))), Change::Page);
         assert_eq!(change(&key(&st, &What::Welcome(0)), &key(&st, &What::Welcome(1))), Change::Page);
         assert_eq!(change(&home, &key(&st, &What::Settings(Page::General))), Change::Page);
+        let start = key(&st, &What::Start);
+        st.shelf = Some(Shelf::Folder("Games".into()));
+        assert_eq!(change(&start, &key(&st, &What::Start)), Change::Content);
+        st.shelf = Some(Shelf::All);
+        let all = key(&st, &What::Start);
+        assert_eq!(change(&start, &all), Change::Page);
+        st.cfg.search.back = true;
+        let back = key(&st, &What::Start);
+        assert_eq!(change(&all, &back), Change::Content);
+        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new("ex"));
+        assert_eq!(change(&back, &key(&st, &What::Start)), Change::InPlace);
     }
 }

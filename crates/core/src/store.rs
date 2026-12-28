@@ -40,6 +40,11 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
     })
 }
 
+/// Reads a file somebody else has just written; `None` if it cannot be read. Nothing is moved away.
+pub fn peek<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     write_atomic(path, serde_json::to_string_pretty(value)?.as_bytes())
 }

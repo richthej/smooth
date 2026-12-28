@@ -1,5 +1,6 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
+use crate::fonts;
 use crate::gfx::Gfx;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -39,6 +40,8 @@ type Key = (u32, u16, Align, bool, bool);
 /// Fonts; the same for every device.
 pub struct Shared {
     dwrite: IDWriteFactory,
+    /// What is installed. Windows hands out a snapshot, so it is asked again after a change.
+    fonts: RefCell<Option<IDWriteFontCollection>>,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
     family: RefCell<(HSTRING, HSTRING)>,
     /// The language of the texts. It decides which typeface stands in for signs that the chosen one does not have.
@@ -62,6 +65,7 @@ impl Shared {
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
             Ok(Self {
+                fonts: RefCell::new(fonts::collection(&dwrite, false)),
                 dwrite,
                 tabular,
                 widths: Default::default(),
@@ -80,6 +84,16 @@ impl Shared {
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
     }
+    /// Typefaces were installed or removed.
+    pub fn fonts_changed(&self) {
+        *self.fonts.borrow_mut() = fonts::collection(&self.dwrite, true);
+        self.formats.borrow_mut().clear();
+        self.widths.borrow_mut().clear();
+    }
+    /// The name of the installed typeface that is meant, if there is one.
+    pub fn typeface(&self, text: &str) -> Option<String> {
+        fonts::meant(self.fonts.borrow().as_ref()?, text)
+    }
     /// Texts that were drawn since the last call and had to be cut. Nothing is collected before the first one.
     pub fn cut(&self) -> Vec<String> {
         self.cut.replace(Some(Default::default())).into_iter().flatten().collect()
@@ -94,9 +108,8 @@ impl Shared {
     }
     pub fn has_family(&self, name: &str) -> bool {
         unsafe {
-            let mut c = None;
             let (mut i, mut ok) = (0, BOOL(0));
-            self.dwrite.GetSystemFontCollection(&mut c, false).is_ok() && c.is_some_and(|c: IDWriteFontCollection| c.FindFamilyName(&HSTRING::from(name), &mut i, &mut ok).is_ok()) && ok.as_bool()
+            self.fonts.borrow().as_ref().is_some_and(|c| c.FindFamilyName(&HSTRING::from(name), &mut i, &mut ok).is_ok()) && ok.as_bool()
         }
     }
     fn format(&self, size: f32, weight: u16, align: Align, wrap: bool, icon: bool) -> Result<IDWriteTextFormat> {
@@ -104,16 +117,28 @@ impl Shared {
         if let Some(f) = self.formats.borrow().get(&key) {
             return Ok(f.clone());
         }
+        let name = if icon {
+            HSTRING::from(if self.has_family(ICONS) { ICONS } else { ICONS_FALLBACK })
+        } else if size >= 18.0 {
+            self.family.borrow().1.clone()
+        } else {
+            self.family.borrow().0.clone()
+        };
+        let f = self.new_format(&name, size, weight, align, wrap, icon)?;
+        self.formats.borrow_mut().insert(key, f.clone());
+        Ok(f)
+    }
+    fn new_format(&self, name: &HSTRING, size: f32, weight: u16, align: Align, wrap: bool, icon: bool) -> Result<IDWriteTextFormat> {
         unsafe {
-            let fam = self.family.borrow();
-            let name = if icon {
-                HSTRING::from(if self.has_family(ICONS) { ICONS } else { ICONS_FALLBACK })
-            } else if size >= 18.0 {
-                fam.1.clone()
-            } else {
-                fam.0.clone()
-            };
-            let f = self.dwrite.CreateTextFormat(&name, None, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &*self.locale.borrow())?;
+            let f = self.dwrite.CreateTextFormat(
+                name,
+                self.fonts.borrow().as_ref(),
+                DWRITE_FONT_WEIGHT(weight as i32),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                &*self.locale.borrow(),
+            )?;
             f.SetTextAlignment(match align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -125,7 +150,6 @@ impl Shared {
                 let dots = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dots)?;
             }
-            self.formats.borrow_mut().insert(key, f.clone());
             Ok(f)
         }
     }
@@ -226,6 +250,10 @@ impl<'a> Painter<'a> {
     pub fn area(&self) -> Rect {
         rect(0.0, 0.0, self.size.0, self.size.1)
     }
+    /// What can be seen of the area.
+    pub fn seen(&self) -> Rect {
+        self.seen
+    }
     /// Whether any of `a` shows.
     pub fn sees(&self, a: Rect) -> bool {
         a.x < self.seen.right() && a.right() > self.seen.x && a.y < self.seen.bottom() && a.bottom() > self.seen.y
@@ -309,6 +337,12 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
         }
     }
+    /// A straight line with round ends.
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, col: Color) {
+        if let Some(b) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(from.0, from.1), v2(to.0, to.1), &b, width, &self.gfx.shared.round) }
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, value: f32, col: Color, track: Color) {
         self.arc(x, y, radius, width, 0.0, 1.0, track);
@@ -360,12 +394,25 @@ impl<'a> Painter<'a> {
         if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
             return;
         }
-        let Some(b) = self.brush(t.color) else { return };
+        if let Ok(f) = self.gfx.shared.format(t.size, t.weight, t.align, t.wrap, false) {
+            self.write(s, a, &f, t.color);
+        }
+    }
+    /// The same in another typeface than the one of the interface.
+    pub fn sample(&self, family: &str, s: &str, a: Rect, t: TextStyle) {
+        if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
+            return;
+        }
+        if let Ok(f) = self.gfx.shared.new_format(&family.into(), t.size, t.weight, t.align, t.wrap, false) {
+            self.write(s, a, &f, t.color);
+        }
+    }
+    fn write(&self, s: &str, a: Rect, f: &IDWriteTextFormat, col: Color) {
+        let Some(b) = self.brush(col) else { return };
         unsafe {
             let sh = &self.gfx.shared;
-            let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
             let utf: Vec<u16> = s.encode_utf16().collect();
-            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
+            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }

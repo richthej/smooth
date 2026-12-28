@@ -5,12 +5,47 @@ those who use Smooth: what they will notice, in plain words.
 
 ## Next
 
+### New
+
+- Smooth Files, a file explorer that looks like Smooth: tabs, two folders side by side, a search that goes through all the folders below while you
+  type, a preview, quick look with the space bar, renaming many files at once, zip archives, and undo for what you did. Copying many small files is
+  several times quicker than Windows does it; whatever needs a question is still asked by Windows. It is a program of its own, `smooth-files.exe`,
+  and Windows keeps its own explorer.
+- Smooth Desktop, `smooth-desktop.exe`: a clock, a calendar and a list that live on the desktop, behind your windows. Drag them where you like. They
+  show the same events and to-dos as the bar.
+- With it come wallpapers: bring your folders of pictures together, star the ones you like, and let them change by the time of day, by the weekday or every so often, on every
+  screen for itself.
+- The weather has a widget of its own on the bar, with the temperature now and the highest and lowest of the day. Click it to search for your town,
+  and later for the forecast. Drag it where you like, or switch it off under Settings → Bar.
+- Start puts your apps into folders by what they are for: games, office, development and so on. Turn this off with "Sort apps into folders" under
+  Settings → Start and search. Search finds everything as before.
+- "All apps" at the top of Start lists everything that is installed, also what never made it into Start. Sort it by name, size, when you last used it
+  or when it was installed, search it, and switch to "Details" to see all of that side by side.
+- Uninstall an app with a right click, in Start and in "All apps", without going through the settings of Windows. Smooth asks first, then starts the
+  uninstaller of the app. When it finds none, it says so.
+- With several screens there is a new button on the bar. On any screen but the main one, a click swaps its windows with those of the main screen,
+  and another click swaps them back. Its arrows point the way they go: sideways, or up and down. Win+Alt+S does the same for the screen you are on.
+  A game stays where it is, and the windows that arrive on its screen come out in front of it.
+- On the main screen that button opens a map of your screens: click two of them to swap them, or drag a single window over. The last move can be undone.
+- Save where your windows are as a layout, and bring it back with a click or with Win+Alt+1 to 9. If you like, it also opens the apps that are closed.
+  Games are never moved or started.
+- With an API key from Anthropic, Claude Haiku does the sorting. It gets the names of your apps and folders, nothing else. The key is kept encrypted.
+
 ### Better
 
+- Choose a font from a list where each one is written in itself, instead of typing its name. Search it, or go through it with the arrow keys, and see
+  everything change at once. A font installed while Smooth runs is there straight away, and Smooth says so when the chosen one is missing.
+- Start is a third wider and shows eight apps in a row.
 - The bar uses the whole width of the screen and has three parts: widgets on the left, your apps in the middle, the pill and the clock on the
   right. Drag any island, the pill too, to another part. This also works while the settings are open.
-- Apps get up to half of the screen before widgets take the room.
-- Apps you open stay on the bar until you unpin them. Turn this off with "Keep opened apps on the bar" under Settings → Bar → Apps.
+- A song in the pill has its own buttons to pause it and to skip to the next one.
+- Music leaves the pill five minutes after it was paused, and at once when you close its app. Before, a player that keeps running without a window
+  could leave its last song there for days.
+- The pill is only on the bar while it has something to tell, such as a song, a timer or your next event. It no longer greets you there, and your apps
+  get the room. A click on the clock opens the home panel, and files can be dropped on it to keep them.
+- Your apps are always exactly in the middle of the screen. When there is little room, the pill becomes small and pinned apps that are closed go
+  under "…" first; what is open stays in sight.
+- Apps that are open but not pinned have a place of their own on the bar, behind a thin line. Drag one over the line to pin it, or back to unpin it.
 - Start and quick settings open above their button and leave the bar where it is: a second click closes them, and the clock stays in sight. The
   other panels do the same unless you turn off "Floating panels" under Settings → Bar.
 

@@ -30,6 +30,10 @@ pub enum Key {
     SwitchDone,
     /// A key pressed while the switcher is open.
     SwitchKey(u16),
+    /// Alt+Win+S: what is on this screen and on the main one change places.
+    Swap,
+    /// Alt+Win+1…9: a saved layout, counted from 0.
+    Layout(usize),
     VolumeUp,
     VolumeDown,
     Mute,
@@ -44,6 +48,9 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+/// Whether there are screens to swap, and how many layouts there are to bring back.
+pub static SCREENS: AtomicBool = AtomicBool::new(false);
+pub static LAYOUTS: AtomicU32 = AtomicU32::new(0);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -114,6 +121,8 @@ struct On {
     volume: bool,
     clips: bool,
     notes: bool,
+    screens: bool,
+    layouts: u32,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -270,6 +279,18 @@ impl Machine {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
             }
+            if self.alt && !ctrl && !self.shift {
+                let k = match vk {
+                    0x53 if on.screens => Some(Key::Swap),
+                    0x31..=0x39 if (vk as u32 - 0x31) < on.layouts => Some(Key::Layout(vk as usize - 0x31)),
+                    _ => None,
+                };
+                if let Some(k) = k {
+                    // Neither of the two was pressed alone, and Windows did not see what else was.
+                    (self.kept, self.alt_kept) = (true, true);
+                    return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(k) };
+                }
+            }
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
@@ -352,6 +373,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    screens: SCREENS.load(Relaxed),
+                    layouts: LAYOUTS.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -436,7 +459,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, screens: true, layouts: 2, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -451,6 +474,25 @@ mod tests {
         assert!(v.iter().all(|v| !v.swallow));
     }
     #[test]
+    fn alt_and_win_move_windows_between_screens() {
+        let keys = |k: u16| [(LWIN, true), (ALT, true), (k, true), (k, true), (k, false), (ALT, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &ALL, &keys(0x53));
+        // Once, however long it is held, and nothing of it reaches the program in front.
+        assert_eq!(v.iter().filter_map(|v| v.key).collect::<Vec<_>>(), [Key::Swap]);
+        assert!(v[2].swallow && v[3].swallow && v[4].swallow);
+        // Windows does not take it for Alt alone; it saw that Win was not.
+        assert!(v[5].mask);
+        let v = run(&mut Machine::default(), &ALL, &[(ALT, true), (LWIN, true), (0x32, true), (0x32, false), (LWIN, false), (ALT, false)]);
+        assert_eq!(v.iter().filter_map(|v| v.key).collect::<Vec<_>>(), [Key::Layout(1)]);
+        // Nothing to bring back or to swap: those stay with Windows.
+        assert!(run(&mut Machine::default(), &ALL, &keys(0x33)).iter().all(|v| !v.swallow && v.key.is_none()));
+        assert!(run(&mut Machine::default(), &On { screens: false, ..ALL }, &keys(0x53)).iter().all(|v| !v.swallow && v.key.is_none()));
+        // The next Win on its own is Start again.
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &keys(0x53));
+        assert_eq!(run(&mut m, &ALL, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
+    }
+    #[test]
     fn windows_shortcuts_stay_with_windows() {
         // Win+E, Win+Shift+S
         for keys in [&[(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)][..], &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]] {
@@ -459,7 +501,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, screens: false, layouts: 0, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -508,7 +550,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, screens: false, layouts: 0, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });

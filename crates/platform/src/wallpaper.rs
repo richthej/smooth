@@ -78,6 +78,69 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     Pixels { w, h, bgra: out }
 }
 
+/// A screen as the desktop picture knows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// What Windows calls it; stays the same after a restart.
+    pub id: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub picture: String,
+}
+/// Screens that are on, from left to right.
+pub fn screens() -> Vec<Screen> {
+    let read = || -> Result<Vec<Screen>> {
+        unsafe {
+            let d = desktop()?;
+            let mut all = vec![];
+            for i in 0..d.GetMonitorDevicePathCount()? {
+                let m = d.GetMonitorDevicePathAt(i)?;
+                let r = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
+                let picture = d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default();
+                let id = take(m);
+                if r.right > r.left {
+                    all.push(Screen { id, x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top, picture });
+                }
+            }
+            all.sort_by_key(|s| (s.x, s.y));
+            Ok(all)
+        }
+    };
+    read().unwrap_or_default()
+}
+/// Put a picture on one screen.
+pub fn set_on(screen: &str, path: &str) -> bool {
+    unsafe { desktop().and_then(|d| d.SetWallpaper(&HSTRING::from(screen), &HSTRING::from(path))).is_ok() }
+}
+/// The folders and the minutes of a slideshow, if Windows is showing one.
+pub fn slideshow() -> Option<(Vec<String>, u32)> {
+    unsafe {
+        let d = desktop().ok()?;
+        if !d.GetStatus().ok()?.contains(DSS_SLIDESHOW) {
+            return None;
+        }
+        let items = d.GetSlideshow().ok()?;
+        let mut dirs = vec![];
+        for i in 0..items.GetCount().ok()?.min(200) {
+            let Some(p) = items.GetItemAt(i).ok().and_then(|s| s.GetDisplayName(SIGDN_FILESYSPATH).ok()).map(take) else { continue };
+            // Single pictures stand for the folder they are in.
+            let path = std::path::Path::new(&p);
+            let dir = if path.is_dir() { Some(path) } else { path.parent() };
+            if let Some(d) = dir.map(|d| d.to_string_lossy().into_owned()).filter(|d| !dirs.contains(d)) {
+                dirs.push(d);
+            }
+        }
+        let (mut how, mut ms) = (Default::default(), 0);
+        let _ = d.GetSlideshowOptions(&mut how, &mut ms);
+        (!dirs.is_empty()).then_some((dirs, (ms / 60_000).max(1)))
+    }
+}
+pub fn is_picture(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "bmp", "webp", "jxl", "heic", "avif", "tif", "tiff"].contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
 pub fn set(path: &str) -> bool {
     unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path))).is_ok() }
 }

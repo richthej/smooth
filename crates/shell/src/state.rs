@@ -1,4 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
+use crate::folders::Haiku;
+use smooth_compose::fonts::{plain, Typeface};
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
@@ -6,7 +8,9 @@ use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::folders::Folder;
 use smooth_core::ics::Event;
+use smooth_core::programs::Order;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -14,6 +18,7 @@ use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use smooth_platform::programs::Program;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -69,6 +74,9 @@ pub enum Menu {
     /// The languages to choose from.
     Language,
     Stash(u64),
+    /// What can be done with the windows of a screen.
+    Screen(isize),
+    Layout(usize),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
 }
@@ -86,9 +94,19 @@ pub enum Page {
     Feeds,
     Privacy,
     About,
+    /// The typefaces to choose from, a page behind `Look`.
+    Fonts,
 }
 impl Page {
     pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    /// The one in the list on the left that it belongs to.
+    pub fn top(self) -> Page {
+        if self == Page::Fonts {
+            Page::Look
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,13 +127,18 @@ pub enum Field {
     Town,
     Github,
     Calendar,
+    /// A key of the Claude API, to sort apps with.
+    ClaudeKey,
     /// A file or address with limits.
     Limits,
     Name,
-    Font,
+    /// The search in the typefaces.
+    Fonts,
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The name of a layout.
+    Layout,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +195,19 @@ pub enum Act {
     EndProcess(u32),
     Window(isize),
     ShowDesktop,
+    /// Exchange the windows of two screens.
+    Swap(isize, isize),
+    /// Mark a screen on the map, or swap it with the marked one.
+    PickScreen(isize),
+    /// All windows to this screen.
+    Gather(isize),
+    /// Undo the last of these.
+    PutBack,
+    SaveLayout,
+    UseLayout(usize),
+    NameLayout(usize),
+    RefreshLayout(usize),
+    DropLayout(usize),
     CloseWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
@@ -225,6 +261,19 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Open a folder in Start or the list of all apps, or go back out of it.
+    Shelf(Option<Shelf>),
+    /// Sort the list of everything by this, or the other way round if it is already.
+    Order(Order),
+    /// Everything there is to know in that list, or only names.
+    Details,
+    /// Look for the text typed there everywhere.
+    Everywhere,
+    /// Show that list with only those that have this in their name.
+    Among(String),
+    /// Have all apps sorted again.
+    SortApps,
+    ForgetKey,
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -232,6 +281,13 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+}
+
+impl Field {
+    /// Shown as dots, never copied out, read aloud or kept in the field.
+    pub fn secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::ClaudeKey)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -342,7 +398,39 @@ pub enum Pill {
     Media,
     /// When it starts, and its title.
     Next(i64, String),
+    /// Nothing, so it is not on the bar.
     Idle,
+}
+
+/// What Start can show instead of its first page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shelf {
+    /// Everything installed.
+    All,
+    /// The folder of this name.
+    Folder(String),
+}
+
+/// What was found for the name of a town.
+#[derive(Clone, Debug, Default)]
+pub struct Towns {
+    pub asked: String,
+    /// `None` when nobody could be asked.
+    pub found: Option<Vec<Town>>,
+}
+impl Towns {
+    pub fn list(&self) -> &[Town] {
+        self.found.as_deref().unwrap_or_default()
+    }
+    /// Why the list is empty.
+    pub fn trouble(&self) -> Option<&'static str> {
+        use smooth_core::i18n::tr;
+        match &self.found {
+            None => Some(tr("Not connected")),
+            Some(v) if v.is_empty() => Some(tr("Nothing found")),
+            _ => None,
+        }
+    }
 }
 
 pub struct State {
@@ -371,6 +459,8 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    /// When that was paused, if it was heard since the start.
+    pub paused: Option<Instant>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -399,7 +489,10 @@ pub struct State {
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
-    pub towns: Vec<Town>,
+    /// The last answer about towns, if one was asked for.
+    pub towns: Option<Towns>,
+    /// The installed typefaces, once somebody wanted to choose one.
+    pub fonts: Vec<Typeface>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
@@ -434,9 +527,31 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// The folders of Start, and what is open there instead of its first page.
+    pub folders: Vec<Folder>,
+    pub shelf: Option<Shelf>,
+    /// Everything installed, by name, and what is known about it.
+    pub programs: Vec<Program>,
+    pub haiku: Haiku,
+
+    /// The screens, and where on them the windows are, as last looked at: front to back.
+    pub desk: Vec<os::screens::Screen>,
+    pub seen: Vec<os::screens::Seen>,
+    pub layouts: Vec<smooth_core::screens::Layout>,
+    /// The layout whose name is being written.
+    pub naming: Option<usize>,
+    /// Marked on the map.
+    pub picked: Option<isize>,
+    pub mini: Option<crate::arrange::Mini>,
+    /// There is something to put back.
+    pub can_undo: bool,
 }
 
 impl State {
+    /// The one Windows calls the main screen.
+    pub fn main_screen(&self) -> isize {
+        self.desk.iter().find(|d| d.primary).map_or(self.main, |d| d.id)
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -461,6 +576,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            paused: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -484,7 +600,8 @@ impl State {
             volume_until: None,
             tray: vec![],
             weather: None,
-            towns: vec![],
+            towns: None,
+            fonts: vec![],
             events: vec![],
             own: vec![],
             todos: vec![],
@@ -514,7 +631,22 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            folders: vec![],
+            shelf: None,
+            programs: vec![],
+            haiku: Haiku::default(),
+            desk: vec![],
+            seen: vec![],
+            layouts: vec![],
+            naming: None,
+            picked: None,
+            mini: None,
+            can_undo: false,
         }
+    }
+    /// Whether Start shows folders.
+    pub fn foldered(&self) -> bool {
+        self.cfg.search.all_apps && self.cfg.search.folders
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -532,6 +664,24 @@ impl State {
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
+    }
+    /// The typefaces that match what was typed, first those that begin with it. Before anything is typed, all of them,
+    /// after the one of Windows, which has no name.
+    pub fn choices(&self) -> Vec<Typeface> {
+        let q = plain(self.draft(Field::Fonts));
+        if q.is_empty() {
+            let own = Typeface { name: String::new(), label: smooth_core::i18n::tr("Like Windows").into() };
+            return [own].into_iter().chain(self.fonts.iter().cloned()).collect();
+        }
+        let at = |t: &Typeface| [&t.label, &t.name].iter().filter_map(|n| plain(n).find(&q)).min();
+        let mut v: Vec<_> = self.fonts.iter().filter_map(|t| Some((at(t)? > 0, t))).collect();
+        v.sort_by_key(|t| t.0);
+        v.into_iter().map(|t| t.1.clone()).collect()
+    }
+    /// The one among them that Enter takes: the one in use, or the best match.
+    pub fn marked(&self) -> Option<Typeface> {
+        let v = self.choices();
+        v.iter().find(|t| t.name == self.cfg.look.font).or(v.first()).cloned()
     }
     /// Which of the listed clips to begin with: the one copied last. Those kept for good stand above
     /// it. In a search the best is always the first.
@@ -564,7 +714,15 @@ impl State {
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
-        self.apps.iter().find(|a| a.id == id)
+        self.apps.iter().find(|a| a.id == id).or_else(|| Some(&self.programs.iter().find(|p| !p.start && p.app.id == id)?.app))
+    }
+    /// Whether it is only installed, with nothing in Start to open.
+    pub fn no_start(&self, id: &str) -> bool {
+        self.programs.iter().any(|p| !p.start && p.app.id == id)
+    }
+    /// Whether Start shows what was found. In the list of everything the text only makes that shorter.
+    pub fn searching(&self) -> bool {
+        self.shelf != Some(Shelf::All) && !self.draft(Field::Search).trim().is_empty()
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -581,6 +739,10 @@ impl State {
         }
         smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
     }
+    /// The apps that are on the bar there, and those under its three dots.
+    pub fn tasks_in(&self, ctx: crate::ui::Ctx) -> (Vec<Task>, Vec<Task>) {
+        smooth_core::tasks::fit(self.tasks_on(ctx.monitor), ctx.apps)
+    }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
         let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
@@ -592,31 +754,63 @@ impl State {
         }
     }
     pub fn pill(&self) -> Pill {
+        self.visitor().unwrap_or_else(|| self.resident())
+    }
+    /// What takes the pill for a few seconds.
+    fn visitor(&self) -> Option<Pill> {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
-            Pill::Volume
+            Some(Pill::Volume)
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
-            Pill::Shot
-        } else if toast.is_some() {
-            Pill::Toast
-        } else if self.code.as_ref().is_some_and(|c| c.until > now) {
+            Some(Pill::Shot)
+        } else {
+            toast.map(|_| Pill::Toast)
+        }
+    }
+    /// What it goes back to after that.
+    pub fn resident(&self) -> Pill {
+        let now = Instant::now();
+        if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.track.as_ref().is_some_and(|t| t.playing) || self.held_until().is_some_and(|t| t > now) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
+        } else if self.track.is_some() && self.rests_until().is_some_and(|t| t > now) {
             Pill::Media
         } else {
             Pill::Idle
         }
+    }
+    /// Until when a song that was just paused stays, whatever else there is to tell: the button that
+    /// paused it is the one that goes on with it.
+    pub fn held_until(&self) -> Option<Instant> {
+        Some(self.paused.filter(|_| self.track.is_some())? + Duration::from_secs(30))
+    }
+    /// Until when the pill still offers a song that was paused.
+    pub fn rests_until(&self) -> Option<Instant> {
+        Some(self.paused? + os::media::REST)
+    }
+    /// Something else is in the player, or nothing any more.
+    pub fn set_track(&mut self, t: Option<os::media::Track>) {
+        self.paused = match (&self.track, &t) {
+            (Some(was), Some(now)) if was.app == now.app && !now.playing => {
+                if was.playing {
+                    Some(Instant::now())
+                } else {
+                    self.paused
+                }
+            }
+            _ => None,
+        };
+        self.track = t;
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
@@ -686,6 +880,68 @@ mod tests {
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
+    }
+    #[test]
+    fn a_paused_song_leaves_the_pill() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let song = |app: &str, playing| {
+            let (title, artist, at) = ("Song".into(), String::new(), Instant::now());
+            Some(os::media::Track { app: app.into(), title, artist, cover: None, playing, position: 0.0, duration: 9.0, at, can_next: true, can_prev: true, can_seek: true, sources: 1 })
+        };
+        // It was paused before Smooth started, maybe days ago.
+        st.set_track(song("a", false));
+        assert_eq!(st.pill(), Pill::Idle);
+        st.set_track(song("a", true));
+        assert_eq!(st.pill(), Pill::Media);
+        st.set_track(song("a", false));
+        st.set_track(song("a", false));
+        assert_eq!(st.pill(), Pill::Media, "it can be continued");
+        // For a moment not even an appointment takes the button away from under the pointer.
+        st.now = 1_000_000;
+        st.events = vec![smooth_core::ics::Event { title: "Soon".into(), place: String::new(), start: st.now + 300, end: st.now + 900, all_day: false }];
+        assert_eq!(st.pill(), Pill::Media);
+        st.paused = Instant::now().checked_sub(Duration::from_secs(31));
+        assert!(matches!(st.pill(), Pill::Next(..)));
+        st.events.clear();
+        st.paused = Instant::now().checked_sub(os::media::REST);
+        assert_eq!(st.pill(), Pill::Idle);
+        // One player was closed, and Windows goes on with what another one has paused.
+        st.set_track(song("a", true));
+        st.set_track(song("b", false));
+        assert_eq!(st.pill(), Pill::Idle);
+        st.set_track(None);
+        assert_eq!((st.pill(), st.paused), (Pill::Idle, None));
+    }
+    #[test]
+    fn typefaces_are_found_however_they_are_written() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.fonts = [("Alte Haas Grotesk", ""), ("Comic Sans MS", ""), ("Lucida Sans", ""), ("Sans Serif Collection", ""), ("Yu Gothic", "游ゴシック")]
+            .map(|(n, l)| Typeface { name: n.into(), label: if l.is_empty() { n } else { l }.into() })
+            .into();
+        let mut find = |q: &str| {
+            st.drafts.insert(Field::Fonts, TextBox::new(q));
+            st.choices().iter().map(|t| t.name.split(' ').next().unwrap()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(find(" "), " Alte Comic Lucida Sans Yu", "the one of Windows has no name");
+        // Those that begin with it are first.
+        assert_eq!(find("sans"), "Sans Comic Lucida");
+        // The name of the file, and the name that other programs show.
+        assert_eq!((find("AlteHaasGroteskRegular"), find("alte-haas")), ("Alte".into(), "Alte".into()));
+        assert_eq!((find("yu g"), find("ゴシ")), ("Yu".into(), "Yu".into()));
+        assert_eq!(find("nothing"), "");
+        assert_eq!(st.marked(), None);
+        // Enter keeps the one in use as long as it matches.
+        let mut enter = |q: &str| {
+            st.drafts.insert(Field::Fonts, TextBox::new(q));
+            st.marked().unwrap().name
+        };
+        assert_eq!((enter(""), enter("sans")), (String::new(), "Sans Serif Collection".into()));
+        st.cfg.look.font = "Lucida Sans".into();
+        let mut enter = |q: &str| {
+            st.drafts.insert(Field::Fonts, TextBox::new(q));
+            st.marked().unwrap().name
+        };
+        assert_eq!((enter(""), enter("sans"), enter("com")), ("Lucida Sans".into(), "Lucida Sans".into(), "Comic Sans MS".to_string()));
     }
     #[test]
     fn a_holiday_lasts_all_day() {

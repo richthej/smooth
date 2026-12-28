@@ -10,7 +10,8 @@ pub struct Task {
     pub pinned: bool,
 }
 
-/// `order` is the user's arrangement and survives between calls; new apps go to its end.
+/// The pins, and after them the other open apps. `order` is the user's arrangement and survives between calls; new
+/// apps go to its end.
 /// `windows` are `(window, app id)`, front to back.
 pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
     let mut seen = std::collections::HashSet::new();
@@ -29,12 +30,28 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
             order.push(id.clone());
         }
     }
+    order.sort_by_key(|id| !pins.contains(id));
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
-/// Open apps that are to stay on the bar. Not those somebody took off it, and none that could not be started again.
-pub fn to_pin<'a>(tasks: &'a [Task], unpinned: &'a [String], known: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = &'a str> {
-    tasks.iter().filter(move |t| !t.pinned && !t.windows.is_empty() && !unpinned.contains(&t.id) && known(&t.id)).map(|t| t.id.as_str())
+/// Which of `tasks` a bar with room for `n` shows, and which it leaves out. What is open matters most: closed pins
+/// go first, from the end, then open pins, and of the others those that are there the longest.
+pub fn fit(tasks: Vec<Task>, n: usize) -> (Vec<Task>, Vec<Task>) {
+    let mut leave: Vec<usize> = (0..tasks.len()).collect();
+    leave.sort_by_key(|&i| match &tasks[i] {
+        t if t.windows.is_empty() => (0, tasks.len() - i),
+        t if t.pinned => (1, tasks.len() - i),
+        _ => (2, i),
+    });
+    leave.truncate(tasks.len().saturating_sub(n));
+    let (rest, shown): (Vec<_>, Vec<_>) = tasks.into_iter().enumerate().partition(|(i, _)| leave.contains(i));
+    let plain = |v: Vec<(usize, Task)>| v.into_iter().map(|t| t.1).collect();
+    (plain(shown), plain(rest))
+}
+
+/// Whether both kinds are there, pins and apps that are only open. Then there is a line between them.
+pub fn mixed(tasks: &[Task]) -> bool {
+    tasks.iter().any(|t| t.pinned) && tasks.iter().any(|t| !t.pinned)
 }
 
 /// Apps that had no window and have one now.
@@ -124,6 +141,28 @@ pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a
     by_exe.all(|id| id == first).then_some(first)
 }
 
+/// Is the app behind a media session open? Some go on without a window, and offer for days what they played last.
+/// `windows` as for `media_owner`, `apps` are `(id, name, program)`.
+pub fn media_open(source: &str, windows: &[(&str, &str, &str)], apps: &[(&str, &str, &str)]) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let file = |s: &str| {
+        let s = s.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        s.strip_suffix(".exe").unwrap_or(&s).to_string()
+    };
+    let same = |s: &str| source.eq_ignore_ascii_case(s);
+    // `Package_1a2b3c!Company.Player`, `electron.app.Player` and `C:\…\Player.exe` are all called Player.
+    let short = file(source.rsplit('!').next().unwrap_or_default());
+    let short = plain(short.rsplit('.').next().unwrap_or_default());
+    let called = |s: String| !short.is_empty() && s == short;
+    if windows.iter().any(|(task, app, exe)| same(task) || same(app) || same(exe) || called(plain(&file(exe)))) {
+        return true;
+    }
+    let mut known = apps.iter().filter(|(id, name, exe)| same(id) || same(exe) || called(plain(name)) || called(plain(&file(exe)))).peekable();
+    // About one that is in no list of apps nothing can be said.
+    let unknown = !apps.is_empty() && known.peek().is_none();
+    unknown || known.any(|a| windows.iter().any(|w| w.0 == a.0))
+}
+
 /// Something pinned to the Windows taskbar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shortcut {
@@ -177,10 +216,17 @@ mod tests {
         t.iter().map(|t| t.id.as_str()).collect()
     }
     #[test]
-    fn opened_apps_stay_unless_they_were_taken_off() {
+    fn what_is_open_stays_in_sight() {
         let task = |id: &str, open: bool, pinned| Task { id: id.into(), windows: if open { vec![1] } else { vec![] }, pinned };
-        let all = [task("pinned", true, true), task("closed", false, false), task("off", true, false), task(r"C:\setup.exe", true, false), task("new", true, false)];
-        assert_eq!(to_pin(&all, &["off".to_string()], |id| !id.contains(':')).collect::<Vec<_>>(), ["new"]);
+        let all = vec![task("a", true, true), task("b", false, true), task("c", true, true), task("d", false, true), task("x", true, false), task("y", true, false)];
+        let cut = |n| {
+            let (shown, rest) = fit(all.clone(), n);
+            (ids(&shown), ids(&rest))
+        };
+        let of = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!([cut(9), cut(5), cut(4)], [of("abcdxy", ""), of("abcxy", "d"), of("acxy", "bd")]);
+        assert_eq!([cut(3), cut(2), cut(1), cut(0)], [of("axy", "bcd"), of("xy", "abcd"), of("y", "abcdx"), of("", "abcdxy")]);
+        assert!(mixed(&all) && !mixed(&all[..4]) && !mixed(&all[4..]) && !mixed(&[]));
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {
@@ -224,8 +270,13 @@ mod tests {
         // Moved by the user: the arrangement holds, a closed app leaves, a new pin finds its place.
         o = s(&["x", "a", "b", "y"]);
         let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[]);
-        assert_eq!(ids(&t), "xacb");
+        assert_eq!(ids(&t), "acbx");
         assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]))), "aby");
+        // An open app that is pinned joins the end of the pins, and one that is unpinned leads the others.
+        o = vec![];
+        arrange(&mut o, &s(&["a", "b"]), &w, &[]);
+        assert_eq!(ids(&arrange(&mut o, &s(&["a", "b", "y"]), &w, &[])), "abyx");
+        assert_eq!(ids(&arrange(&mut o, &s(&["a", "y"]), &w, &[])), "aybx");
     }
     #[test]
     fn a_screen_with_only_its_own_windows() {
@@ -288,6 +339,27 @@ mod tests {
         assert_eq!(media_owner(work.2, windows.into_iter()), None);
         assert_eq!(media_owner("BROWSER.exe", [work, work].into_iter()), Some("work.lnk"));
         assert_eq!(media_owner("", [("task", "", "")].into_iter()), None);
+    }
+    #[test]
+    fn a_player_without_a_window_is_closed() {
+        let splice = "Splice_xpwcknj9p1bc6!Splice";
+        let apps = [
+            (splice, "Splice", ""),
+            ("Splice INSTRUMENT", "Splice INSTRUMENT", r"C:\Splice\Splice INSTRUMENT.exe"),
+            ("MSEdge", "Microsoft Edge", r"C:\Edge\msedge.exe"),
+            ("com.github.player", "YouTube Music", r"C:\YT\YouTube Music.exe"),
+        ];
+        let other = ("x", "", r"C:\X\x.exe");
+        let open = |source: &str, w| media_open(source, &[other, w], &apps);
+        assert!(!open(splice, ("Splice INSTRUMENT", "", r"C:\Splice\Splice INSTRUMENT.exe")));
+        assert!(open(splice, (splice, splice, r"C:\Apps\Splice.exe")));
+        // Windows that go by another name than their player.
+        assert!(!open("MSEdge", other) && open("MSEdge", ("Pins\\Work.lnk", "MSEdge.UserData.Work", r"C:\Edge\msedge.exe")));
+        assert!(!open("electron.app.YouTube Music", other) && open("electron.app.YouTube Music", ("com.github.player", "", r"C:\YT\app.exe")));
+        assert!(!open("YouTube Music.exe", other) && open("YouTube Music.exe", ("y", "", r"D:\YouTube Music.exe")));
+        // Better a song too many than an open player without its keys.
+        assert!(open("Something.Unheard.Of", other));
+        assert!(!media_open("Something.Unheard.Of", &[other], &[]), "the apps are not known yet");
     }
 
     #[test]

@@ -128,6 +128,12 @@ fn main() {
                     println!("{} uid={} hidden={} of windows={} picture={}", exe.rsplit('\\').next().unwrap_or(""), i.uid, i.hidden, i.of_windows(), i.image.is_some());
                 }
             }
+            // Bring windows to the front, those given last behind the others: `raise=123,456`.
+            a if a.starts_with("raise=") => {
+                for h in a[6..].split(',').rev().filter_map(|h| h.parse().ok()) {
+                    println!("{h}: {}", screens::stack(h, None, Instant::now() + std::time::Duration::from_secs(1)));
+                }
+            }
             "wall" => {
                 let p = wallpaper::current(100, 100);
                 if let wallpaper::Picture::File(f) = &p {

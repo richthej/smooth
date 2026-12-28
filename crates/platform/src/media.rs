@@ -1,9 +1,9 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
@@ -11,6 +11,9 @@ use windows::Storage::Streams::*;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
+
+/// For this long a song that was paused can be continued where it was playing.
+pub const REST: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub struct Track {
@@ -52,7 +55,7 @@ impl PartialEq for Track {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     /// Sessions came or went; look again.
     Sessions,
@@ -67,6 +70,8 @@ pub enum Cmd {
     /// Follow the next app that has something to play.
     Other,
     Players,
+    /// The players that have a window. What the others have paused is of no interest.
+    Open(Vec<String>),
     Preview(u64, Button),
 }
 
@@ -176,7 +181,7 @@ impl Watch {
         let send = |c: Cmd| {
             let tx = tx.clone();
             move || {
-                let _ = tx.send(c);
+                let _ = tx.send(c.clone());
                 Ok(())
             }
         };
@@ -195,6 +200,10 @@ impl Drop for Watch {
         let _ = self.session.RemovePlaybackInfoChanged(self.tokens[1]);
         let _ = self.session.RemoveTimelinePropertiesChanged(self.tokens[2]);
     }
+}
+
+fn plays(s: &Session) -> bool {
+    s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
 }
 
 fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usize) -> Result<Track> {
@@ -247,7 +256,15 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut players = Vec::new();
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
+        let mut open: Vec<String> = vec![];
+        // Paused here although it has no window, so nowhere else to continue it.
+        let mut held: Option<(String, Instant)> = None;
+        let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
         loop {
+            if let Cmd::Open(list) = &mut cmd {
+                open = std::mem::take(list);
+                held = held.filter(|h| !open.contains(&h.0));
+            }
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
                 // A stale preview click must never control a replacement session.
@@ -271,13 +288,23 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     post_players(players.clone());
                 }
             }
-            let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-            if cmd == Cmd::Other && all.len() > 1 {
-                let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
-                picked = Some(name(&all[(at + 1) % all.len()]));
+            if cmd == Cmd::Toggle {
+                held = watch.as_ref().filter(|w| plays(&w.session)).map(|w| name(&w.session)).filter(|n| !open.contains(n)).map(|n| (n, Instant::now() + REST));
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+            let there = |s: &&Session| {
+                let n = name(s);
+                open.contains(&n) || held.as_ref().is_some_and(|h| h.0 == n) || plays(s)
+            };
+            let some: Vec<&Session> = all.iter().filter(there).collect();
+            if cmd == Cmd::Other && some.len() > 1 {
+                let at = watch.as_ref().and_then(|w| some.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
+                picked = Some(name(some[(at + 1) % some.len()]));
+            }
+            if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Players | Cmd::Open(_)) || watch.is_none() {
+                let called = |n: String| some.iter().find(|s| name(s) == n);
+                let current = || m.GetCurrentSession().ok().and_then(|c| some.iter().find(|s| ***s == c).or_else(|| called(name(&c))));
+                // Windows can call one the current one that has not played for days.
+                let chosen = picked.clone().and_then(called).or_else(current).or_else(|| some.iter().find(|s| plays(s))).or(some.first()).map(|s| (*s).clone());
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
@@ -308,14 +335,22 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            let now = watch.as_ref().and_then(|w| read(&w.session, &song, some.len()).ok()).filter(|t| !t.title.is_empty());
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            cmd = match rx.recv() {
+            let next = match &held {
+                Some(h) => rx.recv_timeout(h.1.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            cmd = match next {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    held = None;
+                    Cmd::Players
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             };
             // Players announce every change several times over.
             while cmd == Cmd::Changed {
