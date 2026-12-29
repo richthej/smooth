@@ -42,6 +42,7 @@ those who use Smooth: what they will notice, in plain words.
 - The bar uses the whole width of the screen and has three parts: widgets on the left, your apps in the middle, the pill and the clock on the
   right. Drag any island, the pill too, to another part. This also works while the settings are open.
 - A song in the pill has its own buttons to pause it and to skip to the next one.
+- The bars next to a song or a video move with the sound also when animations are switched off in Windows, and a long title takes less room.
 - Music leaves the pill five minutes after it was paused, and at once when you close its app. Before, a player that keeps running without a window
   could leave its last song there for days.
 - The pill is only on the bar while it has something to tell, such as a song, a timer or your next event. It no longer greets you there, and your apps

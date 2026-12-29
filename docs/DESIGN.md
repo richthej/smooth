@@ -72,7 +72,7 @@ To put a moving value somewhere *at once*, start an animation of a millisecond (
 and is wrong now and then: the compositor skips a value it believes to be there already, and does not know where an animation has left it.
 For the same reason a spring from a value to the same value is not started at all.
 
-If Windows is set to show no animations, values jump and only short fades remain.
+If Windows is set to show no animations, values jump and only short fades remain. The bars of the player still move: they show what is heard.
 
 ## Painting
 

@@ -627,6 +627,14 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+/// How wide the words of a song are when they need `w`. Long ones are cut off, or pass by, before they fill the room:
+/// a tenth of the pill stays free. Less than `WORDS` means that there is no room for any.
+fn song_width(w: f32, room: f32) -> f32 {
+    let most = (room - MEDIA).min(200.0);
+    let long = (most - (MEDIA + most) * 0.1).max(WORDS);
+    w.clamp(WORDS, long).min(most)
+}
+
 fn pill(f: &mut Flow, st: &State, ctx: Ctx, what: Pill) {
     let c = f.c;
     let room = ctx.pill;
@@ -677,7 +685,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx, what: Pill) {
                 }
             });
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(WORDS, 200.0).min(room - MEDIA);
+            let shown = song_width(w, room);
             let words = shown >= WORDS;
             f.gap(if words { 10.0 } else { 6.0 });
             let line = |ui: &mut Ui, r: Rect| {
@@ -893,6 +901,21 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop, 0), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn a_long_song_leaves_a_tenth_of_the_pill() {
+        use super::{song_width, MEDIA, WORDS};
+        // Wherever its end is set by: the most it may have, or the apps beside it.
+        for room in [900.0, 365.0, 273.0] {
+            let pill = MEDIA + song_width(500.0, room);
+            assert!((pill - room.min(365.0) * 0.9).abs() < 0.1, "{pill} of {room}");
+        }
+        // A short one is shown whole.
+        assert_eq!(song_width(75.0, 273.0), 75.0);
+        // With little room, a few words are better than none.
+        assert_eq!(song_width(500.0, MEDIA + WORDS), WORDS);
+        assert!(song_width(500.0, MEDIA + WORDS - 1.0) < WORDS);
     }
 
     #[test]
