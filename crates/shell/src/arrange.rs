@@ -36,6 +36,8 @@ pub enum Plan {
     Send(isize, isize),
     /// All windows to a screen.
     Gather(isize),
+    /// The first of these that is elsewhere to a screen, to be worked with there.
+    Bring(Vec<isize>, isize),
     /// Windows to places on a screen.
     Places(Vec<(isize, Spot, isize)>),
     Back,
@@ -46,6 +48,8 @@ pub struct Done {
     pub game: bool,
     /// Whose keyboard it was before a panel took it, and who is to get it instead, being in front of that now.
     pub heir: Option<(isize, isize)>,
+    /// The window that is to have the keyboard now.
+    wanted: Option<isize>,
 }
 
 /// A window that fills the screen it was moved to.
@@ -94,6 +98,13 @@ impl App {
         }
     }
 
+    pub fn bring(&mut self, id: &str, to: isize) {
+        let st = &self.st;
+        let wins = st.wins.iter().map(|w| w.hwnd).filter(|h| st.owner.get(h).is_some_and(|o| o == id)).collect();
+        self.close(false);
+        self.rearrange(Plan::Bring(wins, to));
+    }
+
     fn moving_now(&self) -> bool {
         self.moving.is_some_and(|t| t.elapsed() < Duration::from_secs(5))
     }
@@ -112,7 +123,10 @@ impl App {
             let mut done = carry_out(&plan, &desk, &wins, &games, &trail);
             // A game with other windows in front of it now is no longer what somebody wants to type into.
             done.heir = done.moved.over(before).map(|w| (before, w));
-            keep_in_front(done.moved.over(front).unwrap_or(front));
+            match done.wanted {
+                Some(h) => wins::activate(h),
+                None => keep_in_front(done.moved.over(front).unwrap_or(front)),
+            }
             link.send(Msg::Arranged(done));
         });
     }
@@ -396,7 +410,7 @@ fn is_game(h: isize, exe: &str, own: &[String]) -> bool {
 /// `wins`: front to back, with their programs in small letters.
 fn carry_out(plan: &Plan, desk: &[Screen], wins: &[(isize, String)], games: &[String], trail: &[(Seen, Seen)]) -> Done {
     let screen = |id: isize| desk.iter().find(|d| d.id == id);
-    let mut game = false;
+    let (mut game, mut wanted) = (false, None);
     let mut may = |h: isize| {
         let play = wins.iter().any(|w| w.0 == h && is_game(h, &w.1, games));
         game |= play;
@@ -423,8 +437,17 @@ fn carry_out(plan: &Plan, desk: &[Screen], wins: &[(isize, String)], games: &[St
             let list: Vec<_> = wins.iter().map(|w| w.0).filter(|h| only.is_none_or(|o| o == *h)).filter_map(one).filter(|s| may(s.0.win)).collect();
             os::send(&list, trail)
         }
+        Plan::Bring(all, to) => {
+            let one = all.iter().filter_map(|h| os::see(*h)).find(|s| s.screen != *to);
+            // It may have got there by itself in the meantime.
+            wanted = one.map_or(all.first().copied(), |s| may(s.win).then_some(s.win));
+            let list = one.filter(|s| wanted == Some(s.win)).and_then(|s| Some((Seen { minimized: false, ..s }, screen(s.screen)?, screen(*to)?)));
+            let moved = os::send(&list.into_iter().collect::<Vec<_>>(), trail);
+            wanted = wanted.filter(|h| !moved.refused.contains(h));
+            moved
+        }
         Plan::Places(all) => os::arrange(&goals(&all.iter().filter(|p| may(p.0)).cloned().collect::<Vec<_>>(), desk)),
         Plan::Back => os::back(trail, desk),
     };
-    Done { moved, game, heir: None }
+    Done { moved, game, heir: None, wanted }
 }

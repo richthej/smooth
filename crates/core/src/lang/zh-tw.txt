@@ -108,6 +108,7 @@ Smooth has been removed. = Smooth 已移除。
 This file cannot be read = 無法讀取這個檔案
 Claude Code was not found on this computer = 在這台電腦上找不到 Claude Code
 New window = 新視窗
+Bring here = 移到這裡
 Open = 開啟
 Original icon = 原始圖示
 Change icon… = 變更圖示…

@@ -109,6 +109,7 @@ Smooth has been removed. = O Smooth foi removido.
 This file cannot be read = Não é possível ler este arquivo
 Claude Code was not found on this computer = O Claude Code não foi encontrado neste computador
 New window = Nova janela
+Bring here = Trazer para cá
 Open = Abrir
 Original icon = Ícone original
 Change icon… = Alterar ícone…

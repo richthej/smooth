@@ -106,6 +106,7 @@ Smooth has been removed. = A Smooth eltávolítva.
 This file cannot be read = Ez a fájl nem olvasható
 Claude Code was not found on this computer = A Claude Code nem található ezen a számítógépen
 New window = Új ablak
+Bring here = Idehozás
 Open = Megnyitás
 Original icon = Eredeti ikon
 Change icon… = Ikon módosítása…

@@ -200,6 +200,8 @@ pub enum Act {
     PickScreen(isize),
     /// All windows to this screen.
     Gather(isize),
+    /// That app to the screen this was asked for on, in front and with the keyboard.
+    Bring(String),
     /// Undo the last of these.
     PutBack,
     SaveLayout,

@@ -64,6 +64,7 @@ impl App {
             Act::Close => self.close(true),
             Act::Swap(a, b) => self.rearrange(Plan::Swap(a, b)),
             Act::Gather(to) => self.rearrange(Plan::Gather(to)),
+            Act::Bring(id) => self.bring(&id, at.monitor),
             Act::PutBack => self.rearrange(Plan::Back),
             Act::PickScreen(id) => self.pick_screen(id),
             Act::SaveLayout => self.save_layout(),

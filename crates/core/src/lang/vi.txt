@@ -109,6 +109,7 @@ Smooth has been removed. = Đã gỡ Smooth.
 This file cannot be read = Không đọc được tệp này
 Claude Code was not found on this computer = Không tìm thấy Claude Code trên máy này
 New window = Cửa sổ mới
+Bring here = Đưa về đây
 Open = Mở
 Original icon = Biểu tượng gốc
 Change icon… = Thay đổi biểu tượng…

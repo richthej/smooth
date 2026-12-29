@@ -30,6 +30,7 @@ those who use Smooth: what they will notice, in plain words.
 - Smooth is there as soon as you have signed in. Until now Windows started it after all the other programs that start with it, which could take
   minutes. "Start with Windows" is now only in the settings of Smooth, no longer in the Task Manager.
 - On the main screen that button opens a map of your screens: click two of them to swap them, or drag a single window over. The last move can be undone.
+- "Bring here" in the right-click menu of an app on the bar: its window comes to the screen you clicked on, in front and ready to use.
 - Save where your windows are as a layout, and bring it back with a click or with Win+Alt+1 to 9. If you like, it also opens the apps that are closed.
   Games are never moved or started.
 - With an API key from Anthropic, Claude Haiku does the sorting. It gets the names of your apps and folders, nothing else. The key is kept encrypted.

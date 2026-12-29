@@ -56,8 +56,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(None);
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
-            if open {
+            let elsewhere = st.wins.iter().any(|w| w.monitor != monitor && st.owner.get(&w.hwnd).is_some_and(|o| o == id));
+            if open || elsewhere {
                 v.push(None);
+            }
+            if elsewhere {
+                // Of several windows it takes the one that was used last.
+                v.push(i(g::SCREEN, tr("Bring here"), Act::Bring(id.clone())));
+            }
+            if open {
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
                 if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
@@ -224,5 +231,27 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_platform::{util::SystemLook, wins::Win};
+    #[test]
+    fn an_app_can_be_brought_from_another_screen() {
+        let look = SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let win = |hwnd, monitor| Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor };
+        st.wins = vec![win(1, 10), win(2, 20), win(3, 10)];
+        st.owner = [(1, "one"), (2, "both"), (3, "both")].map(|(h, id)| (h, id.to_string())).into_iter().collect();
+        let offered = |id: &str, on| items(&st, on, &Menu::App(id.into())).iter().flatten().any(|i| matches!(&i.act, Act::Bring(x) if x == id));
+        assert!(offered("one", 20) && !offered("one", 10), "only where it is not");
+        assert!(offered("both", 10) && offered("both", 20));
+        assert!(!offered("closed", 10));
+        // It stands with what is done to the windows, below the last line.
+        let all = items(&st, 20, &Menu::App("one".into()));
+        let last = all.rsplit(|i| i.is_none()).next().unwrap();
+        assert!(matches!(last[0].as_ref().unwrap().act, Act::Bring(_)) && matches!(last[1].as_ref().unwrap().act, Act::CloseApp(_)));
     }
 }

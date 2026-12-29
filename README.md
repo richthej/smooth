@@ -73,7 +73,8 @@ its file is, or uninstalls it. *All apps* lists everything installed, sorted by 
 Apps are in folders by what they are for; turn that off under *Settings → Start and search → Sort apps into folders*.
 
 **Several screens** swap their windows with one click on the bar, and another click swaps them back. A map shows what is where: drag a window to
-another screen, or save the whole arrangement as a layout and return to it later. A game is never moved, and the windows that arrive on its
+another screen, or save the whole arrangement as a layout and return to it later. *Bring here* in the right-click menu of an app on the bar
+fetches its window to the screen you are on. A game is never moved, and the windows that arrive on its
 screen come out in front of it. A layout can also open the apps that are closed, but it never starts a game.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.

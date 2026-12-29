@@ -108,6 +108,7 @@ Smooth has been removed. = Smoothを削除しました。
 This file cannot be read = このファイルは読み込めません
 Claude Code was not found on this computer = このパソコンにClaude Codeが見つかりません
 New window = 新しいウィンドウ
+Bring here = ここに移動
 Open = 開く
 Original icon = 元のアイコンに戻す
 Change icon… = アイコンを変更…
