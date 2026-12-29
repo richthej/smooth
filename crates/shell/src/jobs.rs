@@ -443,7 +443,7 @@ pub fn describe(link: &Link, exe: String) {
 }
 pub fn recent(link: &Link) {
     let link = link.clone();
-    thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+    thread("recent", move || link.send(Msg::Recent(os::apps::recent(6).into_iter().map(|r| (r.0, r.1)).collect())));
 }
 pub fn fonts(link: &Link) {
     let link = link.clone();

@@ -4,6 +4,7 @@ use crate::data::keep;
 use crate::disk::{self, Drive, DriveKind, Entry};
 use crate::pane::{self, By, Grid, Pane, State};
 use crate::pics;
+use crate::recent::Recent;
 use crate::zip::Progress;
 use smooth_core::files;
 use smooth_kit::ui::{bytes, Tone};
@@ -358,7 +359,7 @@ fn home(f: &Files, ui: &mut U, top: f32) {
     for (r, it) in f.home_items(ui.w).0 {
         let r = r.offset(0.0, -top);
         let at = n;
-        if !matches!(it, HomeItem::Head(_)) {
+        if it.live() {
             n += 1;
         }
         if !ui.p.sees(r) {
@@ -366,6 +367,10 @@ fn home(f: &Files, ui: &mut U, top: f32) {
         }
         if let HomeItem::Head(t) = it {
             ui.text(t, rect(r.x + 2.0, r.y + 6.0, r.w, r.h - 6.0), 14.0, 600, ui.c.text);
+            continue;
+        }
+        if let HomeItem::Hint(t) = it {
+            ui.text(t, rect(r.x + 2.0, r.y, r.w, 18.0), 12.5, 400, ui.c.dim);
             continue;
         }
         ui.p.fill(r, 12.0, ui.c.card);
@@ -396,14 +401,17 @@ fn home(f: &Files, ui: &mut U, top: f32) {
                 two(ui, name, files::parent(&p).unwrap_or("Drive"), r.cy() - 17.0);
                 ui.spot(r, name, 12.0, Act::Go(p.clone())).tip = Some(p.clone());
             }
-            HomeItem::File(name, p) => {
+            HomeItem::File(Recent { path: p, at }) => {
+                let name = files::name(&p);
                 let e = files::split(files::name(&p)).1.to_string();
                 let pic = pics::shows(&e).then(|| get(&pics::preview(&p, 0, size))).flatten().or_else(|| get(&pics::icon(&p, &e, false, size)));
                 ui.picture(&pic, icon, g::FILE);
-                two(ui, &name, files::parent(&p).unwrap_or(""), r.cy() - 17.0);
-                ui.spot(r, &name, 12.0, Act::File(p.clone())).tip = Some(p.clone());
+                let dir = files::parent(&p).unwrap_or("");
+                let place = Some(files::name(dir)).filter(|n| !n.is_empty()).unwrap_or(dir);
+                two(ui, name, &format!("{} · {place}", pane::when(smooth_platform::util::to_local(at), f.now, look().h24)), r.cy() - 17.0);
+                ui.spot(r, name, 12.0, Act::File(p.clone())).tip = Some(p.clone());
             }
-            HomeItem::Head(_) => {}
+            HomeItem::Head(_) | HomeItem::Hint(_) => {}
         }
     }
     if n == 0 {

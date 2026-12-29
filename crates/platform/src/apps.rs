@@ -461,8 +461,8 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
-/// Recently used documents, newest first: name and full path.
-pub fn recent(max: usize) -> Vec<(String, String)> {
+/// Recently used documents, newest first: name, full path and when, in seconds since 1970. None if Windows keeps no list.
+pub fn recent(max: usize) -> Vec<(String, String, i64)> {
     let Some(dir) = std::env::var_os("APPDATA") else { return vec![] };
     let dir = PathBuf::from(dir).join(r"Microsoft\Windows\Recent");
     let mut v: Vec<_> = std::fs::read_dir(dir)
@@ -473,13 +473,14 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
         .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
         .collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.0));
-    let mut out: Vec<(String, String)> = vec![];
-    for (_, p) in v.into_iter().take(max * 4) {
+    let mut out: Vec<(String, String, i64)> = vec![];
+    for (at, p) in v.into_iter().take(max * 4) {
         if let Some(t) = link_target(&p.to_string_lossy()) {
             let path = Path::new(&t);
             // Do not wake a sleeping network share just to list it.
             if !t.starts_with("\\\\") && path.is_file() && !out.iter().any(|o| o.1 == t) {
-                out.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), t));
+                let at = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                out.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), t, at));
             }
         }
         if out.len() == max {

@@ -140,6 +140,7 @@ Drag the group to move it. When space runs out, select the count to see the rest
 `smooth-files.exe` is a file explorer of its own. Windows keeps the one it has, also for <kbd>Win</kbd>+<kbd>E</kbd>.
 
 - Tabs, two folders side by side, a preview, and quick look with the space bar.
+- *Recents* on the first page: files you opened there, and what is new in Downloads, Desktop and your other folders. The list stays on your computer.
 - Type to filter the folder you are in; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> searches all the folders below as well.
 - Rename many files at once and see the new names first, make and open zip archives, and undo what you did.
 - The usual shortcuts work, <kbd>F1</kbd> lists them, and <kbd>Shift</kbd>+right click brings the menu of Windows.

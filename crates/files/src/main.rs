@@ -7,6 +7,7 @@ mod disk;
 mod ops;
 mod pane;
 mod pics;
+mod recent;
 mod shell;
 mod view;
 mod zip;

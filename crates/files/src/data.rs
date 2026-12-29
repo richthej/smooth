@@ -29,6 +29,12 @@ pub struct Keep {
     pub maximized: bool,
     /// Folder, how often, when last.
     pub visited: Vec<(String, u32, i64)>,
+    /// Files that were opened here and when last, the latest at the end.
+    pub opened: Vec<(String, i64)>,
+    /// Files somebody has taken off the recent ones, and when. They come back if they are used again.
+    pub gone: Vec<(String, i64)>,
+    /// When all of them were taken off.
+    pub cleared: i64,
 }
 impl Default for Keep {
     fn default() -> Self {
@@ -46,6 +52,9 @@ impl Default for Keep {
             window: None,
             maximized: false,
             visited: vec![],
+            opened: vec![],
+            gone: vec![],
+            cleared: 0,
         }
     }
 }
@@ -70,6 +79,25 @@ impl Keep {
             self.visited.sort_by_key(|v| std::cmp::Reverse(v.2));
             self.visited.truncate(150);
         }
+    }
+    pub fn open(&mut self, path: &str, now: i64) {
+        Self::latest(&mut self.opened, path, now);
+    }
+    /// Take a file off the recent ones.
+    pub fn forget(&mut self, path: &str, now: i64) {
+        self.opened.retain(|o| !o.0.eq_ignore_ascii_case(path));
+        Self::latest(&mut self.gone, path, now);
+    }
+    pub fn forget_all(&mut self, now: i64) {
+        self.opened.clear();
+        self.gone.clear();
+        self.cleared = now;
+    }
+    fn latest(v: &mut Vec<(String, i64)>, path: &str, now: i64) {
+        v.retain(|x| !x.0.eq_ignore_ascii_case(path));
+        v.push((path.into(), now));
+        let n = v.len();
+        v.drain(..n.saturating_sub(100));
     }
     /// The folders somebody works in, not counting those that are pinned.
     pub fn often(&self, now: i64, max: usize) -> Vec<String> {

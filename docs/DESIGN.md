@@ -327,6 +327,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `stash.json`, `screen.json`, `layouts.json` | your data |
 | `desktop.json` | the widgets on the desktop, also those that were taken off, and the wallpapers; only Smooth Desktop writes it |
+| `files.json` | what Smooth Files keeps: pinned folders, how folders are shown, the files opened there last |
 | `sizes.json`, `folders.json` | how large apps are, and how they are sorted; made again when they are gone |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |

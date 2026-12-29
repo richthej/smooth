@@ -11,6 +11,8 @@ those who use Smooth: what they will notice, in plain words.
   type, a preview, quick look with the space bar, renaming many files at once, zip archives, and undo for what you did. Copying many small files is
   several times quicker than Windows does it; whatever needs a question is still asked by Windows. It is a program of its own, `smooth-files.exe`,
   and Windows keeps its own explorer.
+- Its first page starts with "Recents": the files you opened there last, and what is new in your folders, such as downloads. It works even if Windows
+  is told not to remember recent files. Right-click one to remove it, or to clear them all.
 - Smooth Desktop, `smooth-desktop.exe`: a clock, a calendar and a list that live on the desktop, behind your windows. Drag them where you like. They
   show the same events and to-dos as the bar. They start with Windows unless you switch that off.
 - Settings → Desktop widgets switches each of them on and off. One that was hidden comes back where it was, as it was.

@@ -3,6 +3,7 @@ use crate::data::{self, keep};
 use crate::disk::{self, Drive, DriveKind, Entry, Stop, Watch};
 use crate::ops::{self, Done, Job, Step};
 use crate::pane::{self, By, Grid, Pane, State, Stay, View};
+use crate::recent::{self, Recent};
 use crate::shell;
 use crate::zip::Progress;
 use smooth_core::files::{self, Filter, Rename};
@@ -74,6 +75,11 @@ pub enum Act {
     Open,
     OpenWith,
     File(String),
+    /// It has been opened.
+    Opened(String),
+    /// Take it off the recent files. The file itself stays.
+    Forget(String),
+    ForgetAll,
     Reveal(String),
     Cut,
     Copy,
@@ -122,7 +128,7 @@ pub enum News {
     Room { pane: u32, path: String, room: Option<(u64, u64)> },
     Changed(u32),
     Drives(Vec<Drive>),
-    Recent(Vec<(String, String)>),
+    Recent(Vec<Recent>),
     Done(u32, Done),
     Peek(u64, Peek),
     Below(String, Vec<String>),
@@ -224,7 +230,15 @@ pub enum HomeItem {
     Head(&'static str),
     Drive(usize),
     Folder(String),
-    File(String, String),
+    File(Recent),
+    /// Why there is nothing.
+    Hint(&'static str),
+}
+impl HomeItem {
+    /// Something to click on.
+    pub fn live(&self) -> bool {
+        !matches!(self, HomeItem::Head(_) | HomeItem::Hint(_))
+    }
 }
 
 thread_local! {
@@ -241,7 +255,8 @@ pub struct Files {
     rx: Receiver<News>,
     tell: Option<Tell>,
     pub drives: Vec<Drive>,
-    pub recent: Vec<(String, String)>,
+    /// Nothing until somebody has looked.
+    pub recent: Option<Vec<Recent>>,
     pub rooms: HashMap<u32, (u64, u64)>,
     pub kinds: RefCell<HashMap<String, String>>,
     /// The pane and the path of what gets another name.
@@ -286,7 +301,7 @@ impl Files {
             rx,
             tell: None,
             drives: vec![],
-            recent: vec![],
+            recent: None,
             rooms: HashMap::new(),
             kinds: RefCell::default(),
             rename: None,
@@ -441,15 +456,16 @@ impl Files {
     }
     /// Drives and recent files, for the sidebar and the first page.
     fn look_around(&self) {
+        let known = keep(Clone::clone);
         match self.tell.clone() {
             Some(t) => {
                 let u = t.clone();
                 util::thread("drives", move || t.say(News::Drives(disk::drives())));
-                util::thread("recent", move || u.say(News::Recent(apps::recent(12))));
+                util::thread("recent", move || u.say(News::Recent(recent::list(&known, 24))));
             }
             None => {
                 let _ = self.tx.send(News::Drives(disk::drives()));
-                let _ = self.tx.send(News::Recent(apps::recent(12)));
+                let _ = self.tx.send(News::Recent(recent::list(&known, 24)));
             }
         }
     }
@@ -535,7 +551,7 @@ impl Files {
                 }
             }
             News::Drives(v) => self.drives = v,
-            News::Recent(v) => self.recent = v,
+            News::Recent(v) => self.recent = Some(v),
             News::Done(id, d) => self.finished(id, d),
             News::Peek(token, p) => {
                 if token == self.token_of_peek() {
@@ -843,10 +859,7 @@ impl Files {
             if disk::is_dir(&p) {
                 self.new_tab(cx, &p, false);
             } else {
-                cx.job(move |w| {
-                    disk::open(w, &p);
-                    None
-                });
+                cx.job(move |w| disk::open(w, &p).then_some(Act::Opened(p)));
             }
         }
     }
@@ -1184,7 +1197,7 @@ impl Files {
         let gr = self.grid(side, r.w);
         let grid = self.pane().view.grid;
         if self.pane().home() {
-            let n = self.home_items(r.w).0.iter().filter(|i| !matches!(i.1, HomeItem::Head(_))).count();
+            let n = self.home_items(r.w).0.iter().filter(|i| i.1.live()).count();
             let at = self.home_at;
             self.home_at = match k.vk {
                 VK_DOWN | VK_RIGHT => Some(at.map_or(0, |a| (a + 1).min(n.saturating_sub(1)))),
@@ -1306,7 +1319,7 @@ impl Files {
         let (x, room) = (16.0, (w - 40.0).max(180.0));
         let mut v = vec![];
         let mut y = 8.0;
-        let mut part = |title: &'static str, all: Vec<HomeItem>, each: f32, h: f32| {
+        let mut part = |title: &'static str, mut all: Vec<HomeItem>, each: f32, h: f32, lines: usize| {
             if all.is_empty() {
                 return;
             }
@@ -1314,15 +1327,21 @@ impl Files {
             y += 36.0;
             let cols = ((room + 10.0) / (each + 10.0)).floor().max(1.0) as usize;
             let cw = (room + 10.0) / cols as f32 - 10.0;
+            all.truncate(cols * lines);
             let n = all.len();
             for (i, it) in all.into_iter().enumerate() {
                 v.push((rect(x + (i % cols) as f32 * (cw + 10.0), y + (i / cols) as f32 * (h + 10.0), cw, h), it));
             }
             y += n.div_ceil(cols) as f32 * (h + 10.0) + 12.0;
         };
-        part("Drives", (0..self.drives.len()).map(HomeItem::Drive).collect(), 240.0, 72.0);
-        part("Folders you use a lot", keep(|k| k.often(util::now(), 8)).into_iter().map(HomeItem::Folder).collect(), 200.0, 52.0);
-        part("Recent files", self.recent.iter().map(|(n, p)| HomeItem::File(n.clone(), p.clone())).collect(), 300.0, 48.0);
+        match self.recent.as_deref() {
+            // Otherwise nobody would know that it is there.
+            Some([]) => part("Recents", vec![HomeItem::Hint("Files you open here or save in your folders show up here.")], room, 24.0, 1),
+            Some(v) => part("Recents", v.iter().cloned().map(HomeItem::File).collect(), 260.0, 48.0, 4),
+            None => {}
+        }
+        part("Drives", (0..self.drives.len()).map(HomeItem::Drive).collect(), 240.0, 72.0, 9);
+        part("Folders you use a lot", keep(|k| k.often(util::now(), 8)).into_iter().map(HomeItem::Folder).collect(), 200.0, 52.0, 9);
         (v, y as f64 + 8.0)
     }
     /// What files that are dropped at a place would go into.
@@ -1918,6 +1937,9 @@ impl Files {
                 Item::new(g::FOLDER, "Go to its folder", Act::Reveal(p.clone())),
                 Item::new(g::LINK, "Copy its path", Act::CopyPath(vec![p.clone()])),
                 Item::new(g::INFO, "Properties", Act::Props(vec![p.clone()])),
+                Item::line(),
+                Item::new(g::CLOSE, "Remove from Recents", Act::Forget(p.clone())),
+                Item::new(g::HISTORY, "Clear Recents", Act::ForgetAll),
             ]),
             (Right, None) => {
                 if lay.lists.iter().any(|r| r.contains(m.x, m.y)) && !self.pane().home() && !matches!(self.pane().state, State::Failed(_)) {
@@ -2082,10 +2104,10 @@ impl Files {
                 let w = cx.view(PANE).map_or(600.0, |v| v.0.w);
                 let at = self.home_at;
                 let v = self.home_items(w).0;
-                match at.and_then(|a| v.into_iter().filter(|i| !matches!(i.1, HomeItem::Head(_))).nth(a)).map(|i| i.1) {
+                match at.and_then(|a| v.into_iter().filter(|i| i.1.live()).nth(a)).map(|i| i.1) {
                     Some(HomeItem::Drive(d)) => Act::Go(self.drives[d].path.clone()),
                     Some(HomeItem::Folder(p)) => Act::Go(p),
-                    Some(HomeItem::File(_, p)) => Act::File(p),
+                    Some(HomeItem::File(r)) => Act::File(r.path),
                     _ => return false,
                 }
             }
@@ -2328,10 +2350,21 @@ impl Files {
                     });
                 }
             }
-            Act::File(p) => cx.job(move |w| {
-                disk::open(w, &p);
-                None
-            }),
+            Act::File(p) => cx.job(move |w| disk::open(w, &p).then_some(Act::Opened(p))),
+            Act::Opened(p) => {
+                if recent::fits(&p) {
+                    data::change(|k| k.open(&p, util::now()));
+                    self.look_around();
+                }
+            }
+            Act::Forget(p) => {
+                data::change(|k| k.forget(&p, util::now()));
+                self.look_around();
+            }
+            Act::ForgetAll => {
+                data::change(|k| k.forget_all(util::now()));
+                self.look_around();
+            }
             Act::Reveal(p) => {
                 let (dir, name) = (files::parent(&p).unwrap_or("").to_string(), files::name(&p).to_string());
                 if dir.eq_ignore_ascii_case(&here) {
