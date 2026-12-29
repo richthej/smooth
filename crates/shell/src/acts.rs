@@ -107,7 +107,6 @@ impl App {
                     jobs::uninstall(&self.link, a);
                 }
             }
-            Act::HideApp(id) => self.set(|c| c.bar.hidden_apps.push(id)),
             Act::ChooseIcon(id) => {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);

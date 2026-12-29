@@ -13,7 +13,7 @@ pub struct Task {
 /// The pins, and after them the other open apps. `order` is the user's arrangement and survives between calls; new
 /// apps go to its end.
 /// `windows` are `(window, app id)`, front to back.
-pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
+pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)]) -> Vec<Task> {
     let mut seen = std::collections::HashSet::new();
     order.retain(|id| (pins.contains(id) || windows.iter().any(|w| w.1 == *id)) && seen.insert(id.clone()));
     for p in pins {
@@ -31,7 +31,7 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
         }
     }
     order.sort_by_key(|id| !pins.contains(id));
-    order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
+    order.iter().map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
 /// Which of `tasks` a bar with room for `n` shows, and which it leaves out. What is open matters most: closed pins
@@ -264,24 +264,25 @@ mod tests {
     fn pins_first_then_open_ones() {
         let mut o = vec![];
         let w = [(1, "x".to_string()), (2, "b".into()), (3, "y".into()), (4, "x".into())];
-        let t = arrange(&mut o, &s(&["a", "b"]), &w, &[]);
+        let t = arrange(&mut o, &s(&["a", "b"]), &w);
         assert_eq!(ids(&t), "abxy");
         assert_eq!((t[2].windows.as_slice(), t[2].pinned, t[0].windows.len()), (&[1, 4][..], false, 0));
         // Moved by the user: the arrangement holds, a closed app leaves, a new pin finds its place.
         o = s(&["x", "a", "b", "y"]);
-        let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[]);
+        let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2]);
         assert_eq!(ids(&t), "acbx");
-        assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]))), "aby");
+        // What is open is always there, pinned or not.
+        assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w)), "abxy");
         // An open app that is pinned joins the end of the pins, and one that is unpinned leads the others.
         o = vec![];
-        arrange(&mut o, &s(&["a", "b"]), &w, &[]);
-        assert_eq!(ids(&arrange(&mut o, &s(&["a", "b", "y"]), &w, &[])), "abyx");
-        assert_eq!(ids(&arrange(&mut o, &s(&["a", "y"]), &w, &[])), "aybx");
+        arrange(&mut o, &s(&["a", "b"]), &w);
+        assert_eq!(ids(&arrange(&mut o, &s(&["a", "b", "y"]), &w)), "abyx");
+        assert_eq!(ids(&arrange(&mut o, &s(&["a", "y"]), &w)), "aybx");
     }
     #[test]
     fn a_screen_with_only_its_own_windows() {
         let w = [(1, "x".to_string()), (2, "b".into()), (3, "y".into()), (4, "x".into())];
-        let all = arrange(&mut vec![], &s(&["a", "b"]), &w, &[]);
+        let all = arrange(&mut vec![], &s(&["a", "b"]), &w);
         let there = only(&all, false, |h| h == 3 || h == 4);
         assert_eq!(ids(&there), "xy");
         assert_eq!(there[0].windows, [4], "not the one on the other screen");
@@ -324,10 +325,10 @@ mod tests {
     fn pins_that_come_late_still_lead() {
         let w = [(1, "c".to_string()), (2, "x".into()), (3, "a".into())];
         let mut o = vec![];
-        arrange(&mut o, &[], &w, &[]);
+        arrange(&mut o, &[], &w);
         let pins = s(&["a", "b", "c"]);
         pins_first(&mut o, &pins);
-        assert_eq!(ids(&arrange(&mut o, &pins, &w, &[])), "abcx");
+        assert_eq!(ids(&arrange(&mut o, &pins, &w)), "abcx");
     }
     #[test]
     fn media_owner_needs_one_task_even_with_several_windows() {

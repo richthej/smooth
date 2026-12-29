@@ -50,6 +50,8 @@ those who use Smooth: what they will notice, in plain words.
 - Your apps are always exactly in the middle of the screen. When there is little room, the pill becomes small and pinned apps that are closed go
   under "…" first; what is open stays in sight.
 - Apps that are open but not pinned have a place of their own on the bar, behind a thin line. Drag one over the line to pin it, or back to unpin it.
+- What is open is always on the bar. "Hide from the bar" is gone, because it also hid apps while they were open. What you had hidden is now just not
+  pinned.
 - Start and quick settings open above their button and leave the bar where it is: a second click closes them, and the clock stays in sight. The
   other panels do the same unless you turn off "Floating panels" under Settings → Bar.
 

@@ -232,6 +232,8 @@ pub struct Bar {
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
+    /// From versions that could keep an app off the bar even while it is open. See `unhide`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
@@ -291,6 +293,14 @@ impl Bar {
     pub fn unpin(&mut self, mut pins: Vec<String>, id: String) {
         pins.retain(|p| *p != id);
         self.pins = Some(pins);
+    }
+    /// What is open is on the bar, always. An app that was hidden is only unpinned, so it is there while it is open.
+    pub fn unhide(&mut self, mut pins: Vec<String>) {
+        let hidden = std::mem::take(&mut self.hidden_apps);
+        if !hidden.is_empty() {
+            pins.retain(|p| !hidden.contains(p));
+            self.pins = Some(pins);
+        }
     }
 }
 
@@ -655,6 +665,23 @@ mod tests {
         assert_eq!(b.pins.unwrap(), ["b"]);
         // Versions before kept a list of what not to pin.
         assert_eq!(Config::parse("[bar]\nauto_pin = true\nunpinned = [\"x\"]\npins = [\"a\"]\n").bar.pins.unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn hidden_apps_are_only_unpinned() {
+        let mut c = Config::parse("[bar]\npins = [\"a\", \"b\"]\nhidden_apps = [\"b\", \"x\"]\n");
+        c.bar.unhide(c.bar.pins.clone().unwrap());
+        assert_eq!(c.bar.pins.clone().unwrap(), ["a"]);
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("hidden_apps"), "the list is gone for good");
+        // Pinned again later, it stays. Without such a list nothing changes, not even whose pins they are.
+        c = Config::parse(&text);
+        c.bar.pin(c.bar.pins.clone().unwrap(), "b".into());
+        c.bar.unhide(c.bar.pins.clone().unwrap());
+        assert_eq!(c.bar.pins.unwrap(), ["a", "b"]);
+        let mut own = Bar::default();
+        own.unhide(vec!["a".into()]);
+        assert!(own.pins.is_none());
     }
 
     #[test]
