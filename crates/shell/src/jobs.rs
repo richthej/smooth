@@ -3,6 +3,7 @@ use crate::app::file;
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
+use smooth_core::desk::{self, Desk};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
@@ -21,8 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 
 /// Everything that arrives from other threads.
 pub enum Msg {
@@ -86,6 +88,10 @@ pub enum Msg {
     Arranged(crate::arrange::Done),
     /// Windows have been sent after the video they showed.
     Followed(smooth_platform::screens::Moved),
+    /// Which question this answers, what is on the desktop now, and whether it is what was asked for.
+    OnDesk(u32, Option<crate::state::OnDesk>, bool),
+    /// Smooth Desktop has written something down.
+    DeskChanged,
     /// Whether Windows starts this program by itself.
     Autostart(bool),
 }
@@ -121,6 +127,68 @@ impl Link {
     }
 }
 
+/// What somebody wants from Smooth Desktop.
+pub enum AskDesk {
+    /// Only how things are.
+    Look,
+    Only(Vec<desk::What>),
+    Start(bool),
+    Papers,
+}
+/// `None`: it is being written right now.
+fn on_desk() -> Option<crate::state::OnDesk> {
+    let path = file(desk::FILE);
+    let d: Desk = if path.exists() { store::peek(&path)? } else { Desk::default() };
+    let beside = std::env::current_exe().map(|p| p.with_file_name(desk::PROGRAM)).unwrap_or_default();
+    let program = [PathBuf::from(&d.program), beside].into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // Data of its own means that this is a copy for trying things out, which Windows does not start.
+    let trial = std::env::var_os("SMOOTH_HOME").is_some();
+    let runs = unsafe { FindWindowW(&HSTRING::from(desk::class(trial)), None) }.is_ok();
+    Some(crate::state::OnDesk { shown: desk::What::ALL.into_iter().filter(|w| runs && d.shows(*w)).collect(), start: d.start == Some(true) && (trial || os::signin::starts(desk::NAME)), program })
+}
+/// Has Smooth Desktop do things. It is a program of its own that holds its data in memory, so only it writes them. Starting it
+/// again passes the wish on to the copy that runs. One after the other, or the second would find no copy yet and be one more.
+pub fn desk(link: &Link) -> Sender<(u32, AskDesk)> {
+    let (tx, rx) = channel();
+    let link = link.clone();
+    thread("desk", move || {
+        let ask = |a: AskDesk| -> bool {
+            let args = match &a {
+                AskDesk::Look => return true,
+                AskDesk::Only(these) => these.iter().fold("--only".to_string(), |s, w| s + " " + w.word()),
+                AskDesk::Start(on) => format!("--start {}", if *on { "on" } else { "off" }),
+                AskDesk::Papers => "--wallpapers".into(),
+            };
+            if !on_desk().is_some_and(|d| !d.program.is_empty() && os::util::run(&d.program, &args, false)) {
+                return false;
+            }
+            let done = |d: crate::state::OnDesk| match &a {
+                AskDesk::Only(these) => d.shown == *these,
+                AskDesk::Start(on) => d.start == *on,
+                _ => true,
+            };
+            let since = Instant::now();
+            while !on_desk().is_some_and(done) {
+                if since.elapsed() > Duration::from_secs(8) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            true
+        };
+        while let Ok((mut n, a)) = rx.recv() {
+            let mut good = ask(a);
+            // Only the last word counts, or a switch would jump back in between.
+            while let Ok((m, a)) = rx.try_recv() {
+                n = m;
+                good &= ask(a);
+            }
+            link.send(Msg::OnDesk(n, on_desk(), good));
+        }
+    });
+    tx
+}
+
 /// The widgets on the desktop change the same to-dos and events. `shares` tells them that they may.
 pub fn lists(link: &Link) {
     use smooth_core::store;
@@ -128,10 +196,15 @@ pub fn lists(link: &Link) {
     let _ = std::fs::write(crate::app::file("shares"), "The widgets on the desktop use the same to-dos and events as Smooth.\n");
     let link = Mutex::new(link.clone());
     let stamp = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let seen = Mutex::new(all.each_ref().map(stamp));
+    let theirs = file(desk::FILE);
+    let seen = Mutex::new((all.each_ref().map(stamp), stamp(&theirs)));
     smooth_platform::util::watch_dir(smooth_platform::util::data_dir(), move || {
-        let now = all.each_ref().map(stamp);
-        let was = std::mem::replace(&mut *seen.lock().unwrap(), now);
+        let now = (all.each_ref().map(stamp), stamp(&theirs));
+        let (was, before) = std::mem::replace(&mut *seen.lock().unwrap(), now);
+        if before != now.1 {
+            link.lock().unwrap().send(Msg::DeskChanged);
+        }
+        let now = now.0;
         let (todos, own) = ((was[0] != now[0]).then(|| store::peek(&all[0])).flatten(), (was[1] != now[1]).then(|| store::peek(&all[1])).flatten());
         if todos.is_some() || own.is_some() {
             link.lock().unwrap().send(Msg::Lists(todos, own));

@@ -5,18 +5,22 @@ use crate::clock::Clock;
 use crate::data::{self, What};
 use crate::list::List;
 use crate::{engine, papers, widget};
+use smooth_core::desk::{NAME, SIGN_IN};
 use smooth_kit::{win, App, Cx, Kind, Spec, Ui};
-use smooth_platform::util::{self, hwnd};
+use smooth_platform::util::{hwnd, thread};
+use smooth_platform::{signin, taskbar};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::time::Duration;
 use windows::core::Result;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
     static OPEN: RefCell<HashMap<u32, isize>> = RefCell::default();
     static ENDING: Cell<bool> = const { Cell::new(false) };
+    /// There is no desktop yet to put them on.
+    static WAITING: Cell<bool> = const { Cell::new(false) };
 }
 const TICK: usize = 1;
 
@@ -35,8 +39,22 @@ impl App for Host {
     fn draw(&self, _: &mut Ui<()>) {}
     fn act(&mut self, _: &mut Cx<()>, _: ()) {}
     fn opened(&mut self, cx: &mut Cx<()>) {
+        if WAITING.get() {
+            let desktop = cx.waker();
+            thread("desktop", move || {
+                taskbar::wait(Duration::from_secs(20));
+                desktop.wake();
+            });
+        }
         engine::scan();
         self.tick(cx);
+    }
+    fn woken(&mut self, cx: &mut Cx<()>) {
+        WAITING.set(false);
+        cx.job(|_| {
+            sync();
+            None
+        });
     }
     fn timer(&mut self, cx: &mut Cx<()>, _: usize) {
         self.tick(cx);
@@ -65,49 +83,45 @@ fn obey(args: &[String]) {
         Some("--wallpapers") => papers::show(),
         Some("--next") => engine::next(),
         Some("--add") => {
-            let what = match args.get(1).map(String::as_str) {
-                Some("calendar") => What::Calendar,
-                Some("list") => What::List,
-                _ => What::Clock,
-            };
+            let what = args.get(1).and_then(|w| What::of(w)).unwrap_or(What::Clock);
             data::change(|d| {
                 d.add(what);
             });
             sync();
         }
-        // Started once more by hand: whoever has removed all widgets wants them back.
-        _ if data::desk(|d| d.widgets.is_empty()) => {
-            begin();
-            sync();
-        }
+        // What the switches in the settings of Smooth say.
+        Some("--only") => only(&args[1..].iter().filter_map(|w| What::of(w)).collect::<Vec<_>>()),
+        Some("--start") => set_autostart(args.get(1).is_some_and(|a| a == "on"), false),
+        Some(SIGN_IN) => {}
+        // Started by hand: whoever has taken all widgets off wants them back.
+        _ if data::desk(|d| d.widgets.is_empty()) => only(&What::ALL),
         _ => {}
     }
 }
-fn begin() {
-    data::change(|d| {
-        d.begun = true;
-        [What::Clock, What::Calendar, What::List].into_iter().for_each(|w| {
-            d.add(w);
-        });
-    });
+/// Have these on the desktop and no others.
+pub fn only(these: &[What]) {
+    data::change(|d| d.only(these));
+    sync();
 }
 
 pub fn start(args: &[String]) -> Result<()> {
+    WAITING.set(args.first().is_some_and(|a| a == SIGN_IN));
     win::open(Host, Spec { kind: Kind::Popup, size: (1.0, 1.0), at: Some((0, 0)), hidden: true, title: "Smooth Desktop".into(), ..Default::default() })?;
-    let only_papers = args.first().is_some_and(|a| a == "--wallpapers");
-    if !data::desk(|d| d.begun) && !only_papers {
-        begin();
+    if !data::desk(|d| d.begun) && args.first().is_none_or(|a| a != "--wallpapers") {
+        data::change(|d| {
+            d.begun = true;
+            d.only(&What::ALL);
+        });
     }
+    settle();
     win::keep_widgets_up();
-    if only_papers || !args.is_empty() {
-        obey(args);
-    }
+    obey(args);
     sync();
     Ok(())
 }
 /// Open the widgets that are missing and close those that were removed.
 pub fn sync() {
-    if ENDING.get() {
+    if ENDING.get() || WAITING.get() {
         return;
     }
     let want = data::desk(|d| d.widgets.clone());
@@ -155,23 +169,45 @@ pub fn places(but: u32) -> Vec<(i32, i32, i32, i32)> {
     })
 }
 
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NAME: &str = "SmoothDesktop";
+/// A copy with data of its own, for trying things out. It leaves the computer as it is.
+pub fn trial() -> bool {
+    std::env::var_os("SMOOTH_HOME").is_some()
+}
 fn me() -> String {
-    std::env::current_exe().map(|p| format!("\"{}\"", p.display())).unwrap_or_default()
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+/// Say where this program is, and have Windows start it from there unless somebody has decided against it.
+fn settle() {
+    let (moved, new) = data::desk(|d| (d.program != me(), d.start.is_none()));
+    data::change(|d| {
+        d.program = me();
+        d.start.get_or_insert(true);
+    });
+    // Otherwise it stays as it is: it may have been switched off in Windows.
+    if (moved || new) && autostart() {
+        set_autostart(true, false);
+    }
 }
 pub fn autostart() -> bool {
-    util::reg_text(HKEY_CURRENT_USER, RUN, NAME).is_some_and(|v| v.eq_ignore_ascii_case(&me()))
+    data::desk(|d| d.start == Some(true))
 }
-pub fn set_autostart(on: bool) {
-    // A copy for trying things out stays out of it.
-    if std::env::var_os("SMOOTH_HOME").is_some() {
+/// `wait` until it is done, because the program ends then.
+pub fn set_autostart(on: bool, wait: bool) {
+    data::change(|d| d.start = Some(on));
+    if trial() {
         return;
     }
-    if on {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, NAME, &me());
-    } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, NAME);
+    let done = std::thread::spawn(move || {
+        // The name in the list of earlier versions.
+        signin::unlist("SmoothDesktop");
+        if !on {
+            signin::stop(NAME);
+        } else if let Err(e) = signin::start(NAME, &me(), SIGN_IN) {
+            eprintln!("cannot start with Windows: {e}");
+        }
+    });
+    if wait {
+        let _ = done.join();
     }
 }
 

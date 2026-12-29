@@ -6,6 +6,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
+use smooth_core::desk;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::folders::Folder;
@@ -93,12 +94,14 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    /// What lies on the desktop.
+    Desktop,
     About,
     /// The typefaces to choose from, a page behind `Look`.
     Fonts,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Desktop, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
     /// The one in the list on the left that it belongs to.
     pub fn top(self) -> Page {
         if self == Page::Fonts {
@@ -106,6 +109,23 @@ impl Page {
         } else {
             self
         }
+    }
+}
+
+/// What Smooth Desktop, a program of its own, has on the desktop.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OnDesk {
+    /// Where it is; empty if nobody knows.
+    pub program: String,
+    /// Nothing if it does not run.
+    pub shown: Vec<desk::What>,
+    /// Windows starts it.
+    pub start: bool,
+}
+impl OnDesk {
+    /// What is there once one of them is switched on or off.
+    pub fn but(&self, one: desk::What) -> Vec<desk::What> {
+        desk::What::ALL.into_iter().filter(|w| self.shown.contains(w) != (*w == one)).collect()
     }
 }
 
@@ -262,6 +282,12 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Have these on the desktop and no others.
+    OnDesk(Vec<desk::What>),
+    /// Start Smooth Desktop with Windows.
+    DeskStart(bool),
+    /// Its window with the wallpapers.
+    Papers,
     /// Open a folder in Start or the list of all apps, or go back out of it.
     Shelf(Option<Shelf>),
     /// Sort the list of everything by this, or the other way round if it is already.
@@ -528,6 +554,7 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub on_desk: OnDesk,
     /// The folders of Start, and what is open there instead of its first page.
     pub folders: Vec<Folder>,
     pub shelf: Option<Shelf>,
@@ -632,6 +659,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            on_desk: OnDesk::default(),
             folders: vec![],
             shelf: None,
             programs: vec![],

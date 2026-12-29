@@ -50,6 +50,8 @@ pub enum Tick {
     Unhover,
     /// Nothing has come of what was started.
     Passing,
+    /// What is on the desktop, as long as its page is open.
+    Desk,
     /// Put what was chosen where the user was writing.
     Paste,
     /// The picture of a screenshot reaches the pill.
@@ -134,6 +136,7 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
+    pub desk: Sender<(u32, jobs::AskDesk)>,
     pub loader: Loader,
 }
 impl Services {
@@ -168,6 +171,8 @@ pub struct App {
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
+    /// How many questions there were about the widgets on the desktop.
+    desk_asked: u32,
     pub unsaved: Unsaved,
     lister: wins::Lister,
     /// Windows are on their way to another screen, since then.
@@ -298,6 +303,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            desk: jobs::desk(&link),
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -313,6 +319,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            desk_asked: 0,
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             moving: None,
@@ -385,6 +392,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         jobs::lists(&a.link);
+        a.ask_desk(jobs::AskDesk::Look);
         jobs::autostart(&a.link, !run.trial && !run.hands_off);
         a.refresh_apps();
         if crate::early() {
@@ -656,6 +664,11 @@ impl App {
                 self.look_around();
                 self.guests();
                 self.after(Tick::Look, 2000);
+            }
+            Tick::Desk => {
+                if self.panel() == Some(&What::Settings(Page::Desktop)) {
+                    self.ask_desk(jobs::AskDesk::Look);
+                }
             }
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
@@ -973,6 +986,21 @@ impl App {
                 if st.autostart != on {
                     st.autostart = on;
                     self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::DeskChanged => self.ask_desk(jobs::AskDesk::Look),
+            Msg::OnDesk(n, now, good) => {
+                if !good {
+                    self.say(tr("That did not work"), smooth_core::desk::PROGRAM);
+                }
+                // Something else may have been clicked since; that has an answer of its own.
+                if let Some(now) = now.filter(|now| n == self.desk_asked && self.st.on_desk != *now) {
+                    self.st.on_desk = now;
+                    self.dirty |= topic::VIEW;
+                }
+                // Nobody says when Smooth Desktop starts or ends, and a switch that is wrong would take the others along.
+                if self.panel() == Some(&What::Settings(Page::Desktop)) {
+                    self.after(Tick::Desk, 1000);
                 }
             }
             Msg::Players(players) => {
@@ -1919,6 +1947,7 @@ impl App {
                 }
                 self.st.drafts.remove(&Field::ClaudeKey);
                 jobs::autostart(&self.link, false);
+                self.ask_desk(jobs::AskDesk::Look);
                 self.st.claude_ready = crate::install::claude_ready();
                 self.st.drafts.remove(&Field::Fonts);
                 if matches!(p, Page::Look | Page::Fonts) {
@@ -2055,6 +2084,10 @@ impl App {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
+    }
+    pub fn ask_desk(&mut self, a: jobs::AskDesk) {
+        self.desk_asked = self.desk_asked.wrapping_add(1);
+        let _ = self.to.desk.send((self.desk_asked, a));
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {

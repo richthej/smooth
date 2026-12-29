@@ -1,74 +1,19 @@
 //! What is kept: the widgets and where they are, the pictures and when they show, to-dos and events.
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use smooth_core::date::Date;
+pub use smooth_core::desk::{Desk, Papers, What, Widget};
 use smooth_core::ics::{self, Event};
-use smooth_core::papers::Scene;
 use smooth_core::store::{self, OwnEvent, Todo};
 use smooth_platform::util::{data_dir, local_now, to_local};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum What {
-    Clock,
-    Calendar,
-    List,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Widget {
-    pub id: u32,
-    pub what: What,
-    /// Top left corner in pixels. `None`: not placed yet.
-    pub at: Option<(i32, i32)>,
-    pub zoom: f32,
-    /// A clock with hands.
-    pub hands: bool,
-    pub seconds: bool,
-    /// The calendar lists the events of a day.
-    pub events: bool,
-}
-impl Default for Widget {
-    fn default() -> Self {
-        Widget { id: 0, what: What::Clock, at: None, zoom: 1.0, hands: false, seconds: false, events: true }
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Papers {
-    /// Change by itself, as the scenes say.
-    pub on: bool,
-    pub folders: Vec<String>,
-    pub starred: Vec<String>,
-    pub scenes: Vec<Scene>,
-    /// What the scenes have put up last, so that a picture chosen by hand stays until the next change.
-    pub done: String,
-    /// The folders have been filled in once.
-    pub begun: bool,
-}
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Desk {
-    pub begun: bool,
-    pub widgets: Vec<Widget>,
-    pub papers: Papers,
-    /// Size of the window with the wallpapers.
-    pub window: Option<(i32, i32, i32, i32)>,
-}
-impl Desk {
-    pub fn add(&mut self, what: What) -> u32 {
-        let id = self.widgets.iter().map(|w| w.id).max().unwrap_or(0) + 1;
-        self.widgets.push(Widget { id, what, ..Default::default() });
-        id
-    }
-}
-
 thread_local! {
     static DESK: RefCell<Desk> = RefCell::default();
 }
 fn file() -> PathBuf {
-    data_dir().join("desktop.json")
+    data_dir().join(smooth_core::desk::FILE)
 }
 pub fn load() {
     DESK.set(store::load(&file()));

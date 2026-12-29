@@ -13,7 +13,7 @@ pub enum Common {
     Papers,
     Next,
     Autostart,
-    Quit,
+    Clear,
 }
 
 pub fn menu<A: Clone>(id: u32, own: Vec<Item<A>>, wrap: impl Fn(Common) -> A) -> Vec<Item<A>> {
@@ -28,7 +28,7 @@ pub fn menu<A: Clone>(id: u32, own: Vec<Item<A>>, wrap: impl Fn(Common) -> A) ->
     }
     m.push(Item::line());
     m.push(Item::heading("Add to the desktop"));
-    for (glyph, name, what) in [(g::CLOCK, "Clock", What::Clock), (g::CALENDAR, "Calendar", What::Calendar), (g::LIST, "List", What::List)] {
+    for (glyph, name, what) in [(g::CLOCK, "Clock", What::Clock), (g::CALENDAR, "Calendar", What::Calendar), (g::LIST, "To do", What::List)] {
         m.push(Item::new(glyph, name, wrap(Common::Add(what))));
     }
     m.push(Item::line());
@@ -38,8 +38,8 @@ pub fn menu<A: Clone>(id: u32, own: Vec<Item<A>>, wrap: impl Fn(Common) -> A) ->
     }
     m.push(Item::choice("Start with Windows", host::autostart(), wrap(Common::Autostart)));
     m.push(Item::line());
-    m.push(Item::new(g::BIN, "Remove this widget", wrap(Common::Remove)));
-    m.push(Item::new(g::POWER, "Close all widgets", wrap(Common::Quit)));
+    m.push(Item::new(g::BIN, "Hide this widget", wrap(Common::Remove)));
+    m.push(Item::new(g::POWER, "Hide all widgets", wrap(Common::Clear)));
     m
 }
 pub fn act<A: 'static>(id: u32, cx: &mut Cx<A>, a: Common, size: (f32, f32)) {
@@ -58,7 +58,7 @@ pub fn act<A: 'static>(id: u32, cx: &mut Cx<A>, a: Common, size: (f32, f32)) {
             });
         }
         Common::Remove => {
-            data::change(|d| d.widgets.retain(|w| w.id != id));
+            data::change(|d| d.hide(id));
             cx.job(|_| {
                 host::sync();
                 None
@@ -69,9 +69,9 @@ pub fn act<A: 'static>(id: u32, cx: &mut Cx<A>, a: Common, size: (f32, f32)) {
             None
         }),
         Common::Next => engine::next(),
-        Common::Autostart => host::set_autostart(!host::autostart()),
-        Common::Quit => cx.job(|_| {
-            host::quit();
+        Common::Autostart => host::set_autostart(!host::autostart(), false),
+        Common::Clear => cx.job(|_| {
+            host::only(&[]);
             None
         }),
     }

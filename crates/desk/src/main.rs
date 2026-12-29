@@ -14,13 +14,19 @@ use smooth_kit::win;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A copy with data of its own is for trying things out and stands beside the real one.
-    let class = if std::env::var_os("SMOOTH_HOME").is_some() { "SmoothDesktopTrial" } else { "SmoothDesktop" };
+    let class = smooth_core::desk::class(host::trial());
     let render = args.first().is_some_and(|a| a == "--render");
     if !render && win::call(class, &args.join("\n")) {
         return;
     }
-    if args.iter().any(|a| a == "--quit") {
-        return;
+    match args.first().map(String::as_str) {
+        Some("--quit") => return,
+        Some("--start") => {
+            // Nothing for the eyes, so nothing has to open.
+            data::load();
+            return host::set_autostart(args.get(1).is_some_and(|a| a == "on"), true);
+        }
+        _ => {}
     }
     let _queue = match win::start(class, papers::thumbnail, 3) {
         Ok(q) => q,

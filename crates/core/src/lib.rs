@@ -6,6 +6,7 @@ pub mod codes;
 pub mod config;
 pub mod date;
 pub mod deflate;
+pub mod desk;
 pub mod edit;
 pub mod feeds;
 pub mod files;

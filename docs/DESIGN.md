@@ -178,6 +178,10 @@ Scheduler instead (`signin.rs`), which belongs to the user and starts at once. W
 copies over that are still in it. Windows ties a task and all it starts together and lets nobody out,
 so Smooth has Explorer start it once more (`guard::leave_task`).
 
+Smooth Desktop is a program of its own with its own task, `Smooth Desktop`. It keeps `desktop.json` in memory, so the settings of Smooth never write that
+file: they start `smooth-desktop.exe --only clock list` or `--start off`, the copy that runs takes it over, and `jobs::desk` reads what has come of it.
+The page asks again every second while it is open. With `--sign-in` it waits for the taskbar before it opens the widgets.
+
 That early there is no taskbar yet. Smooth waits for a complete one, for 20 seconds at most: only then is there a state to keep, and everything after that
 goes as it would later. Whatever else Windows does not have ready yet is asked for again (`util::patiently`).
 
@@ -322,6 +326,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `stash.json`, `screen.json`, `layouts.json` | your data |
+| `desktop.json` | the widgets on the desktop, also those that were taken off, and the wallpapers; only Smooth Desktop writes it |
 | `sizes.json`, `folders.json` | how large apps are, and how they are sorted; made again when they are gone |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |

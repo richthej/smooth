@@ -19,9 +19,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
 
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Task Manager's switch for it.
-const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
 
 fn exe() -> PathBuf {
@@ -31,40 +28,19 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
-/// What is in the list of programs that Windows starts one after the other, unless it is switched off there.
-fn listed() -> Option<String> {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    util::reg_text(HKEY_CURRENT_USER, RUN, APP).filter(|_| !off)
-}
-fn unlist() {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
-    util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
-}
 pub fn autostart() -> bool {
-    listed().is_some() || signin::on(APP)
+    signin::starts(APP)
 }
 pub fn set_autostart(on: bool) -> Done {
-    if on {
-        start_with_windows(&exe().to_string_lossy())
-    } else {
-        unlist();
-        signin::remove(APP);
-        Ok(())
-    }
-}
-fn start_with_windows(path: &str) -> Done {
-    if signin::set(APP, path).is_ok() {
-        // Not before: one of the two there always has to be.
-        unlist();
+    if !on {
+        signin::stop(APP);
         return Ok(());
     }
-    // Where tasks are not allowed there still is the list.
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
-    util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))
+    signin::start(APP, &exe().to_string_lossy(), "")
 }
 /// Earlier versions put themselves into the list, where others can hold them up for minutes.
 pub fn leave_list() {
-    if listed().is_some_and(|v| v.trim_matches('"').eq_ignore_ascii_case(&exe().to_string_lossy())) {
+    if signin::listed(APP).is_some_and(|v| v.trim_matches('"').eq_ignore_ascii_case(&exe().to_string_lossy())) {
         let _ = set_autostart(true);
     }
 }
@@ -120,7 +96,7 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if autostart() {
-            start_with_windows(&path)?;
+            signin::start(APP, &path, "")?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }

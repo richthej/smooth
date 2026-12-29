@@ -12,7 +12,8 @@ those who use Smooth: what they will notice, in plain words.
   several times quicker than Windows does it; whatever needs a question is still asked by Windows. It is a program of its own, `smooth-files.exe`,
   and Windows keeps its own explorer.
 - Smooth Desktop, `smooth-desktop.exe`: a clock, a calendar and a list that live on the desktop, behind your windows. Drag them where you like. They
-  show the same events and to-dos as the bar.
+  show the same events and to-dos as the bar. They start with Windows unless you switch that off.
+- Settings → Desktop widgets switches each of them on and off. One that was hidden comes back where it was, as it was.
 - With it come wallpapers: bring your folders of pictures together, star the ones you like, and let them change by the time of day, by the weekday or every so often, on every
   screen for itself.
 - The weather has a widget of its own on the bar, with the temperature now and the highest and lowest of the day. Click it to search for your town,

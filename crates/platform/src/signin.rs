@@ -3,19 +3,53 @@
 //! Windows works through its list of programs to start (the `Run` key) one by one, and waits for each of them. The last one
 //! can be minutes behind. A task of the Task Scheduler does not stand in that line. It belongs to the user and needs no
 //! administrator.
+use crate::util;
 use windows::core::*;
 use windows::Win32::Foundation::VARIANT_TRUE;
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::TaskScheduler::*;
 use windows::Win32::System::Variant::VARIANT;
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Task Manager's switch for it.
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+/// What is in the list of programs that Windows starts one after the other, unless it is switched off there.
+pub fn listed(app: &str) -> Option<String> {
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, app).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    util::reg_text(HKEY_CURRENT_USER, RUN, app).filter(|_| !off)
+}
+pub fn unlist(app: &str) {
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, app);
+    util::reg_delete(HKEY_CURRENT_USER, RUN, app);
+}
+/// Whether Windows starts a program, one way or the other.
+pub fn starts(app: &str) -> bool {
+    listed(app).is_some() || on(app)
+}
+pub fn start(app: &str, exe: &str, args: &str) -> Result<()> {
+    if register(app, exe, args, TASK_CREATE_OR_UPDATE).is_ok() {
+        // Not before: one of the two there always has to be.
+        unlist(app);
+        return Ok(());
+    }
+    // Where tasks are not allowed there still is the list.
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, app);
+    util::reg_set_text(HKEY_CURRENT_USER, RUN, app, format!("\"{exe}\" {args}").trim_end())
+}
+pub fn stop(app: &str) {
+    unlist(app);
+    let _ = unsafe { folder().and_then(|f| f.DeleteTask(&BSTR::from(name(app, &user())), 0)) };
+}
 
 /// The user with the computer or domain in front.
 fn user() -> String {
     unsafe {
         let (mut b, mut n) = ([0u16; 512], 512u32);
         if GetUserNameExW(NameSamCompatible, Some(PWSTR(b.as_mut_ptr())), &mut n) {
-            return crate::util::text(&b);
+            return util::text(&b);
         }
     }
     let var = |k| std::env::var(k).unwrap_or_default();
@@ -25,9 +59,10 @@ fn user() -> String {
 fn name(app: &str, user: &str) -> String {
     format!("{app} for {}", user.rsplit('\\').next().unwrap_or(user))
 }
-fn definition(app: &str, user: &str, exe: &str, dir: &str) -> String {
+fn definition(app: &str, user: &str, exe: &str, args: &str, dir: &str) -> String {
     let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let (user, exe, dir) = (safe(user), safe(exe), safe(dir));
+    let args = if args.is_empty() { String::new() } else { format!("<Arguments>{}</Arguments>", safe(args)) };
     // Left to itself a task gets less of the processor and the disk than others, is not started on battery, and is ended after three days.
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -43,7 +78,7 @@ fn definition(app: &str, user: &str, exe: &str, dir: &str) -> String {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>4</Priority>
   </Settings>
-  <Actions Context="Me"><Exec><Command>{exe}</Command><WorkingDirectory>{dir}</WorkingDirectory></Exec></Actions>
+  <Actions Context="Me"><Exec><Command>{exe}</Command>{args}<WorkingDirectory>{dir}</WorkingDirectory></Exec></Actions>
 </Task>"#
     )
 }
@@ -58,9 +93,9 @@ fn folder() -> Result<ITaskFolder> {
         s.GetFolder(&BSTR::from("\\"))
     }
 }
-fn register(app: &str, exe: &str, how: TASK_CREATION) -> Result<()> {
+fn register(app: &str, exe: &str, args: &str, how: TASK_CREATION) -> Result<()> {
     let user = user();
-    let xml = definition(app, &user, exe, &std::env::var("USERPROFILE").unwrap_or_default());
+    let xml = definition(app, &user, exe, args, &std::env::var("USERPROFILE").unwrap_or_default());
     let none = VARIANT::default();
     unsafe {
         let f = folder()?;
@@ -72,14 +107,8 @@ fn register(app: &str, exe: &str, how: TASK_CREATION) -> Result<()> {
     }
 }
 
-pub fn on(app: &str) -> bool {
+fn on(app: &str) -> bool {
     unsafe { folder().and_then(|f| f.GetTask(&BSTR::from(name(app, &user())))).and_then(|t| t.Enabled()).is_ok_and(|e| e == VARIANT_TRUE) }
-}
-pub fn set(app: &str, exe: &str) -> Result<()> {
-    register(app, exe, TASK_CREATE_OR_UPDATE)
-}
-pub fn remove(app: &str) {
-    let _ = unsafe { folder().and_then(|f| f.DeleteTask(&BSTR::from(name(app, &user())), 0)) };
 }
 
 #[cfg(test)]
@@ -89,15 +118,17 @@ mod tests {
     #[test]
     fn a_path_stays_what_it_is() {
         assert_eq!(name("Smooth", r"PC\ann"), "Smooth for ann");
-        let d = definition("Smooth", r"PC\ann", r"C:\Q&A <1>\smooth.exe", r"C:\Users\ann");
+        let d = definition("Smooth", r"PC\ann", r"C:\Q&A <1>\smooth.exe", "", r"C:\Users\ann");
         assert!(d.contains(r"<Command>C:\Q&amp;A &lt;1&gt;\smooth.exe</Command>"));
         assert_eq!(d.matches(r"<UserId>PC\ann</UserId>").count(), 2);
+        assert!(!d.contains("Arguments"));
     }
     #[test]
     fn windows_understands_the_task() {
         // Only looked at, nothing is registered.
         let app = "Smooth test";
-        register(app, r"C:\Q&A\smooth.exe", TASK_VALIDATE_ONLY).unwrap();
+        register(app, r"C:\Q&A\smooth.exe", "", TASK_VALIDATE_ONLY).unwrap();
+        register(app, r"C:\Q&A\smooth.exe", "--sign-in <&>", TASK_VALIDATE_ONLY).unwrap();
         assert!(!on(app));
         let bad = unsafe {
             folder().unwrap().RegisterTask(&BSTR::from(app), &BSTR::from("<Task/>"), TASK_VALIDATE_ONLY.0, &VARIANT::default(), &VARIANT::default(), TASK_LOGON_INTERACTIVE_TOKEN, &VARIANT::default())

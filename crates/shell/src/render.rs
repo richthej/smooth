@@ -125,6 +125,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.haiku.why = (name == "settings-badkey").then_some(smooth_core::folders::Why::Odd);
             What::Settings(Page::Search)
         }
+        "settings-nodesktop" => {
+            st.on_desk = OnDesk::default();
+            What::Settings(Page::Desktop)
+        }
         "settings-fonts" | "settings-fontsearch" | "settings-nofont" => {
             st.fonts = smooth_compose::fonts::installed(smooth_core::i18n::tag());
             st.field = Some(Field::Fonts);
@@ -857,6 +861,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
         }
     }
+    st.on_desk = OnDesk { program: smooth_core::desk::PROGRAM.into(), shown: vec![smooth_core::desk::What::Clock, smooth_core::desk::What::Calendar], start: true };
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = None;

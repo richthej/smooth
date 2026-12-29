@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::arrange::Plan;
-use crate::jobs;
+use crate::jobs::{self, AskDesk};
 use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
@@ -415,6 +415,21 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            // The switches move at once; what has really come of it follows.
+            Act::OnDesk(these) => {
+                self.st.on_desk.shown = these.clone();
+                self.ask_desk(AskDesk::Only(these));
+                self.dirty |= topic::VIEW;
+            }
+            Act::DeskStart(on) => {
+                self.st.on_desk.start = on;
+                self.ask_desk(AskDesk::Start(on));
+                self.dirty |= topic::VIEW;
+            }
+            Act::Papers => {
+                self.ask_desk(AskDesk::Papers);
+                self.close(false);
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

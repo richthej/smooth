@@ -164,8 +164,11 @@ window. The search of Windows may be quicker in folders it has indexed.
 
 ## Smooth Desktop
 
-`smooth-desktop.exe` puts a clock, a calendar and a list on the desktop, behind your windows. Drag them where you like, and right-click one for its size,
-*Wallpapers…* and *Start with Windows*. The calendar and the list show the same events and to-dos as the bar.
+`smooth-desktop.exe` puts a clock, a calendar and a list on the desktop, behind your windows. Drag them where you like, and right-click one for its size
+and *Wallpapers…*. The calendar and the list show the same events and to-dos as the bar.
+
+*Settings → Desktop widgets* in Smooth switches each of them on and off, and says whether they start with Windows. They do from the first time you open
+them. Keep `smooth-desktop.exe` next to `smooth.exe`, or start it once from where it is, and Smooth finds it.
 
 *Wallpapers* brings your folders of pictures together. Star the ones you like, give each screen its own, and let them change every so often, by the
 time of day or by the weekday.

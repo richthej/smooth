@@ -7,6 +7,7 @@ use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
+use smooth_core::desk;
 use smooth_core::folders::Why;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
@@ -29,6 +30,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::Desktop => (g::CLOCK, tr("Desktop widgets")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
@@ -381,6 +383,22 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
+        }
+        Page::Desktop => {
+            let d = &st.on_desk;
+            if d.program.is_empty() {
+                return l.note(tr(
+                    "The clock, the calendar and the to-do list on the desktop come with Smooth Desktop, a program of its own. Start smooth-desktop.exe once, and you can switch them on here.",
+                ));
+            }
+            l.section(tr("On the desktop"));
+            for (what, name) in [(desk::What::Clock, tr("Clock")), (desk::What::Calendar, tr("Calendar")), (desk::What::List, tr("To do"))] {
+                l.switch(name, "", d.shown.contains(&what), Act::OnDesk(d.but(what)));
+            }
+            l.button(tr("Wallpaper"), tr("Pictures that change by themselves, at the times you choose"), tr("Open"), Act::Papers);
+            l.note(tr("They lie behind your windows; Win+D shows them. Drag them where you like, and right-click one for its size and looks."));
+            l.section("Windows");
+            l.switch(tr("Start with Windows"), tr("Be there right after signing in"), d.start, Act::DeskStart(!d.start));
         }
         Page::Home => {
             l.section(tr("What the pill opens"));
